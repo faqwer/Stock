@@ -22,6 +22,7 @@ import { registerBoard } from './board'
 import { daemonRunState, quitConfirmSpec, registerDaemonControl, stopDaemonForQuit } from './daemonControl'
 import { registerPremarket } from './premarket'
 import { registerSectorDaily } from './sectorDaily'
+import { registerNightPick } from './nightPick'
 import { registerMarketOpenProbe } from './marketOpenProbe'
 import { registerPostmarket } from './postmarket'
 import { registerBacktestCollect } from './backtestCollect'
@@ -225,6 +226,12 @@ app.whenReady().then(async () => {
     await registerSectorDaily(roots)
   } catch (e) {
     console.error('[gui] 섹터 지도 아침 트리거 등록 실패(표시 전용 · 매매 무관):', e instanceof Error ? e.message : e)
+  }
+  // 종가 매수 종목 고르기(후보 HB · 거래일 15:05 하루 1회 · 전략이 꺼져 있으면 즉시 끝난다). 실패를 격리한다.
+  try {
+    await registerNightPick(roots)
+  } catch (e) {
+    console.error('[gui] 종가 매수 고르기 트리거 등록 실패(보유 감시·주문 무관):', e instanceof Error ? e.message : e)
   }
   // 익일 라인 재배치(§6.4 · 단계 2.5 S5). 설치본에서 사용자가 `STOCK_ROOT`를 직접 걸다
   // 빠뜨리면 코드 루트의 빈 state/를 재배치하고 실보유 손절선은 그대로 남는다 — GUI가 spawn을

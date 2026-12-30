@@ -144,7 +144,7 @@ const KEY_RE = /^[a-z0-9][a-z0-9-]*$/
  * 인 전략 하나가 기준자산 전액을 한 종목에 싣고, 포트폴리오 상한(`regimeSatelliteCapKRW`)·
  * `max_positions` 를 **둘 다 만족하면서** 통과한다(간접 조임은 분산의 하한을 보장하지 않는다).
  *
- * 20 인 이유와 사본 계약은 `scripts/apply-plan.mjs::MAX_POSITION_SIZE_PCT` 주석이 갖는다 —
+ * 20 인 이유와 사본 계약은 `engine/risk.mjs::MAX_POSITION_SIZE_PCT` 주석이 갖는다 —
  * 사본은 그 둘뿐이고 `G-AC2` 가 드리프트를 잰다(표시 문구는 `StrategiesView.tsx` 힌트 1건).
  *
  * ⛔ **초과를 clamp 하지 마라** — 저장을 거부할 뿐 값을 고치지 않는다.

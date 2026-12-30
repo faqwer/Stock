@@ -29,6 +29,7 @@
 import { LEADER_L1_KEY, TOP_N as LEADER_TOP_N } from './leaderL1.mjs'
 import { EI_KEY, MAX_HOLD as EI_MAX_HOLD, PICK_N as EI_PICK_N } from './secondPullback.mjs'
 import { MAX_HOLD as PANIC_MAX_HOLD, PANIC_KEY, PICK_N as PANIC_PICK_N } from './panicRebound.mjs'
+import { OVERNIGHT_KEY } from './nightClose.mjs'
 
 /** 유한 수치인가. 문자열 `"150"` 은 false — 조용한 변환을 만들지 않는다. */
 const fin = (v) => typeof v === 'number' && Number.isFinite(v)
@@ -294,6 +295,14 @@ export const strategyRules = {
     test: (ind) => Number.isInteger(ind.panicRank) && ind.panicRank >= 1 && ind.panicRank <= PANIC_PICK_N,
     entryMode: 'LIMIT_ON_DIP',
     maxHoldingDays: PANIC_MAX_HOLD,
+  }),
+
+  // 후보 HB 종가 매수 — **낮 후보에는 언제나 부적격이다.** 규칙이 없으면 `matchesCandidate` 가 true 라 매핑에 넣는 순간 1단계 후보가
+  //   전부 이 전략으로 배정된다(F14). 사는 길은 데몬의 15:20 매수 하나다 — ⛔ 이 규칙을 지우거나 조건을 넣지 마라.
+  [OVERNIGHT_KEY]: defineRule({
+    requiredIndicators: [],
+    test: () => false,
+    entryMode: 'LIMIT_ON_DIP',
   }),
 }
 

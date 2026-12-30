@@ -235,9 +235,20 @@ export const DOWNTREND_PANIC_REBOUND_STOP_TEXT = '−7% 고정'
 export const DOWNTREND_PANIC_REBOUND_TP_TEXT = '없음 · 5일째 다음 날 시가'
 export const DOWNTREND_PANIC_REBOUND_TRAIL_TEXT = '없음'
 
-/** 손절·익절·트레일링 % 대신 고정 문구를 쓰는 전략(주도주 · 하락장 재눌림 · 투매일 반등)의 표시 문구. 해당 없으면 null. */
+/**
+ * 종가 매수 다음 날 시가 매도 전략 — **표시 전용 사본**(원천 `engine/nightClose.mjs::OVERNIGHT_KEY` · HB).
+ * 손절선은 시가에 못 팔았을 때를 위한 것이고 하룻밤 급락을 막지 못한다. 익절·트레일링 없음.
+ * ⛔ 판정 로직에 이 키를 쓰지 마라 — 표시만이다.
+ */
+export const OVERNIGHT_KEY = 'overnight-close'
+export const OVERNIGHT_STOP_TEXT = '−10% 고정 · 밤사이 급락은 못 막음'
+export const OVERNIGHT_TP_TEXT = '없음 · 다음 날 시가 매도'
+export const OVERNIGHT_TRAIL_TEXT = '없음'
+
+/** 손절·익절·트레일링 % 대신 고정 문구를 쓰는 전략(주도주 · 하락장 재눌림 · 투매일 반등 · 종가 매수)의 표시 문구. 해당 없으면 null. */
 export function fixedLineTexts(key: string): { stop: string; tp: string; trail: string } | null {
   if (key === LEADER_L1_KEY) return { stop: LEADER_L1_STOP_TEXT, tp: LEADER_L1_TP_TEXT, trail: LEADER_L1_TRAIL_TEXT }
+  if (key === OVERNIGHT_KEY) return { stop: OVERNIGHT_STOP_TEXT, tp: OVERNIGHT_TP_TEXT, trail: OVERNIGHT_TRAIL_TEXT }
   if (key === DOWNTREND_PANIC_REBOUND_KEY) {
     return {
       stop: DOWNTREND_PANIC_REBOUND_STOP_TEXT,

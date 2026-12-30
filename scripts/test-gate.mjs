@@ -129,6 +129,7 @@ import { lwTriggerAtOpen, strategyRules } from '../engine/strategyRules.mjs'
 import { LEADER_L1_KEY } from '../engine/leaderL1.mjs'
 import { EI_KEY } from '../engine/secondPullback.mjs'
 import { PANIC_KEY } from '../engine/panicRebound.mjs'
+import { OVERNIGHT_KEY } from '../engine/nightClose.mjs'
 import { LW_STRATEGY_KEY, LW_TRIGGER_KEYS, resolveIntradayTrigger } from '../engine/intradayTrigger.mjs'
 import {
   adLine,
@@ -5423,7 +5424,8 @@ console.log('\n스펙 ④ — GUI 전략 저장 게이트 (G-N13 · G-N13b · G-
       })
     assert.deepEqual(
       declSites.map((d) => d.rel).sort(),
-      ['gui/main/strategyFile.ts', 'scripts/apply-plan.mjs'],
+      // HB — 엔진 쪽 선언은 risk.mjs 하나다. apply-plan(낮 계획)과 nightClose(종가 매수)가 import 해 각자 거부한다(접지 않고 거부하는 것은 G-AC4·G-HB4 가 잰다).
+      ['engine/risk.mjs', 'gui/main/strategyFile.ts'],
       `상한 선언은 정확히 2벌이어야 한다 (불변식 2): ${JSON.stringify(declSites)}`,
     )
     for (const d of declSites) assert.equal(d.value, EXPECTED, `${d.rel} 의 상한이 ${EXPECTED} 이 아니다`)
@@ -7204,7 +7206,8 @@ check('G-D60 requiredIndicators ⊆ computeIndicators 키 집합 — 8전략 전
   // CN — 하락장 전용 전략이 9번째다(rs20·rs60 은 computeIndicators 가 키를 싣고 applyRelativeStrength 가 채운다).
   // DN-8 — 10번째 주도주 L1 은 판정 파일 입력이라 위 검사에서 뺐다(1단계 지표 전략은 그대로 9).
   // EI — 11번째 신고가 뒤 재눌림도 신호 파일 입력이라 위 검사에서 뺐다. FT-E — 12번째 투매일 반등도 같다.
-  assert.equal(Object.keys(strategyRules).length, 12, '12전략(1단계 지표 9 + 주도주 L1 + 재눌림 + 투매)이어야 한다')
+  // HB — 13번째 종가 매수는 낮 후보에 언제나 부적격이라 요구 지표가 없다(G-HB12 가 잰다).
+  assert.equal(Object.keys(strategyRules).length, 13, '13전략(1단계 지표 9 + 주도주 L1 + 재눌림 + 투매 + 종가 매수)이어야 한다')
   // §9.4.1 4필드가 실제로 K 에 있다 (S3.1 의 산출물)
   for (const k of ['prevVolume', 'volAvg20', 'sma5Prev', 'sma20Prev']) {
     assert.ok(K.has(k), `§9.4.1 4필드 누락: ${k}`)
@@ -7404,7 +7407,7 @@ check('G-D62 ⭐ 실운영 봉 수에서 computeIndicators → matchesCandidate 
   }
   assert.deepEqual(
     Object.keys(passing).sort(),
-    Object.keys(strategyRules).filter((k) => k !== LEADER_L1_KEY && k !== EI_KEY && k !== PANIC_KEY).sort(),
+    Object.keys(strategyRules).filter((k) => k !== LEADER_L1_KEY && k !== EI_KEY && k !== PANIC_KEY && k !== OVERNIGHT_KEY).sort(), // HB — 낮 후보 배정 0 이 의도(G-HB12)
     '1단계 지표 9전략 전부에 통과 픽스처가 있어야 한다',
   )
   for (const [key, c] of Object.entries(passing)) {
@@ -7970,8 +7973,8 @@ check('G-D25 트리거 해석기 no-op — LW 외 7전략은 quote 를 읽지 �
       },
     },
   )
-  // DN-8 — 주도주 L1 규칙(LIMIT_ON_DIP · 트리거 없음)이 더해져 10 · EI 재눌림(같은 no-op)이 더해져 11 · FT-E 투매(같은 no-op) 12.
-  assert.equal(Object.keys(strategyRules).length, 12, '12전략 전부가 검사 대상이어야 한다')
+  // DN-8 — 주도주 L1 규칙(LIMIT_ON_DIP · 트리거 없음)이 더해져 10 · EI 재눌림(같은 no-op)이 더해져 11 · FT-E 투매(같은 no-op) 12 · HB 종가 매수(같은 no-op) 13.
+  assert.equal(Object.keys(strategyRules).length, 13, '13전략 전부가 검사 대상이어야 한다')
   for (const key of Object.keys(strategyRules)) {
     if (LW_TRIGGER_KEYS.includes(key)) continue // CN R8-3 — LW 계열 2종(G-CN8 이 잰다)
     const t = resolveIntradayTrigger({ entry: { triggerPrice: 12_345, maxPrice: 20_000 } }, tripwire, key)
@@ -22004,7 +22007,10 @@ check('G-BP1 ★★ 계좌 단위 주문 거부 — ⓐ판정 값 ⓑ주문 오�
   assert.ok(po.includes('err.msgCd = j?.msg_cd ?? null') && po.includes('err.msg1 = j?.msg1 ?? null'), 'placeOrder 오류에 msgCd·msg1 이 없다')
   // ⓒ 진입 주문 catch 안에서만 · 래치 + 알림
   const src = readFileSync(DAEMON_SRC, 'utf8')
-  assert.equal(src.split('isAccountOrderReject(').length - 1, 1, 'daemon 의 isAccountOrderReject 호출이 1곳이 아니다')
+  // HB — 두 번째 매수 자리(종가 매수 nightBuy 의 catch)도 같은 판정으로 같은 래치를 세운다. 그 밖(매도·청산)에는 여전히 0 이다.
+  assert.equal(src.split('isAccountOrderReject(').length - 1, 2, 'daemon 의 isAccountOrderReject 호출이 매수 2곳이 아니다')
+  const night = src.slice(src.indexOf('async function nightBuy('), src.indexOf('\n}\n', src.indexOf('async function nightBuy(')))
+  assert.match(night, /종가 매수 주문 실패:[\s\S]{0,400}isAccountOrderReject\(e\)\) entryFrozen = true/, '종가 매수 catch 안에 계좌 거부 래치가 없다')
   const at = src.indexOf('isAccountOrderReject(e) && !entryFrozen')
   const fail = src.lastIndexOf('진입 주문 실패:', at)
   assert.ok(at > 0 && fail > 0 && at - fail < 600, '진입 주문 실패 catch 안에 계좌 거부 분기가 없다')
@@ -24157,8 +24163,8 @@ console.log('\n후보 CK — 순손익(추정) · 수수료율 설정 (G-CK1~G-C
     const a = tpl.indexOf('const REASON_KO = {')
     const body = tpl.slice(a, tpl.indexOf('\n}\n', a))
     const keys = [...body.matchAll(/^\s+([A-Z0-9_]+):/gm)].map((x) => x[1]).sort()
-    // DN-3 C-2 — 발동 메커니즘 CORE_REBALANCE(월간 보유 재조정 매도) 추가 · EI — AFTERNOON_EXIT(15:00 판정 매도 · 발동 메커니즘) 추가 · 손익 축 값은 여전히 0(AB).
-    assert.deepEqual(keys, ['AFTERNOON_EXIT', 'CORE_REBALANCE', 'DAILY_LOSS_LIQUIDATE', 'EOD_LIQUIDATE', 'PLAN_ENTRY_1', 'PLAN_ENTRY_2', 'REGIME_EXIT', 'STOP_LOSS', 'TAKE_PROFIT_1', 'TAKE_PROFIT_2', 'TRAILING_STOP'], 'REASON_KO 키 집합이 바뀌었다(AB)')
+    // DN-3 C-2 — 발동 메커니즘 CORE_REBALANCE(월간 보유 재조정 매도) 추가 · EI — AFTERNOON_EXIT(15:00 판정 매도 · 발동 메커니즘) 추가 · HB — OVERNIGHT_ENTRY·OVERNIGHT_OPEN(종가 단일가 매수·시가 단일가 매도 · 발동 메커니즘) 추가 · 손익 축 값은 여전히 0(AB).
+    assert.deepEqual(keys, ['AFTERNOON_EXIT', 'CORE_REBALANCE', 'DAILY_LOSS_LIQUIDATE', 'EOD_LIQUIDATE', 'OVERNIGHT_ENTRY', 'OVERNIGHT_OPEN', 'PLAN_ENTRY_1', 'PLAN_ENTRY_2', 'REGIME_EXIT', 'STOP_LOSS', 'TAKE_PROFIT_1', 'TAKE_PROFIT_2', 'TRAILING_STOP'], 'REASON_KO 키 집합이 바뀌었다(AB)')
   })
 
   check('G-CK6 기본값 3곳 동치 — seed COMMISSION_PCT_DEFAULT = strategyFile.ts 사본 = 0030 default · 웹 트리에 리터럴 0건', () => {
@@ -24548,7 +24554,7 @@ console.log('\n후보 BK — 텔레그램 알림 가독성 (G-BK1 · G-BK2 · G-
     // 데몬이 드라이런 여부를 매매 알림 빌더에 넘긴다(넘기지 않으면 드라이런 알림이 "모의투자" 로 나간다).
     const d = bkSrc('engine', 'daemon.mjs')
     const calls = d.match(/(?:buyMessage|sellMessage)\(\{[\s\S]*?\n\s*\}\),/g) ?? []
-    assert.equal(calls.length, 2, `매매 주문 알림 빌더 호출이 ${calls.length}건이다(매수 1 · 매도 1 — 확정 알림은 아래 한 줄 호출 · 후보 DA)`)
+    assert.equal(calls.length, 3, `매매 주문 알림 빌더 호출이 ${calls.length}건이다(매수 2 — 낮·종가(HB) · 매도 1 — 확정 알림은 아래 한 줄 호출 · 후보 DA)`)
     for (const c of calls) assert.ok(c.includes('dryRun: DRY_RUN'), `매매 알림 호출에 dryRun 배선이 없다:\n${c.slice(0, 160)}`)
     for (const fn of ['unconfirmedTimeoutMessage({', 'isolatedPendingMessage({', 'buyFillMessage({', 'sellFillMessage({']) {
       const i = d.indexOf(`notifySafe(${fn}`)
@@ -27141,8 +27147,8 @@ console.log('\n후보 CN — 하락장 전용 상대강도 변동성 돌파 (G-C
 
   check('G-CN12 ★★ 하루 보유 — maxHoldingDays 1 · 진입일 장후 MAX_HOLDING_DAYS 익일 시가 예약 · 종가≤손절 STOP_BELOW_CLOSE 우선 · pendingOrder 예약 0 · EOD_LIQUIDATE 시장가 전량 · 새 REASON 0', () => {
     assert.equal(strategyRules[DT].maxHoldingDays, 1, 'Q4 하루 보유가 빠졌다')
-    // DN-3 C-2 의 CORE_REBALANCE(월간 보유 재조정 매도 메커니즘) 외에 새 값 0 — 하락장 전략은 EOD_LIQUIDATE 그대로.
-    assert.deepEqual(Object.keys(REASON), ['STOP_LOSS', 'TRAILING_STOP', 'TAKE_PROFIT_1', 'TAKE_PROFIT_2', 'DAILY_LOSS_LIQUIDATE', 'EOD_LIQUIDATE', 'REGIME_EXIT', 'PLAN_ENTRY_1', 'PLAN_ENTRY_2', 'AFTERNOON_EXIT'], 'REASON 이 바뀌었다(AB)')
+    // DN-3 C-2 의 CORE_REBALANCE(월간 보유 재조정 매도 메커니즘) · HB 의 종가 매수·시가 매도 외에 새 값 0 — 하락장 전략은 EOD_LIQUIDATE 그대로.
+    assert.deepEqual(Object.keys(REASON), ['STOP_LOSS', 'TRAILING_STOP', 'TAKE_PROFIT_1', 'TAKE_PROFIT_2', 'DAILY_LOSS_LIQUIDATE', 'EOD_LIQUIDATE', 'REGIME_EXIT', 'PLAN_ENTRY_1', 'PLAN_ENTRY_2', 'AFTERNOON_EXIT', 'OVERNIGHT_ENTRY', 'OVERNIGHT_OPEN'], 'REASON 이 바뀌었다(AB)')
     const sig = evaluateEodExit({ ticker: '111111', qty: 10, avgPrice: 61_000, strategy_key: DT, stopLoss: { price: 58_560, pct: -4 }, eodExit: { reason: 'MAX_HOLDING_DAYS', scheduledAt: 'NEXT_OPEN' } })
     assert.deepEqual([sig?.reason, sig?.side, sig?.qty, sig?.market], [REASON.EOD_LIQUIDATE, 'sell', 10, true], `익일 시가 청산 시그널이 아니다: ${JSON.stringify(sig)}`)
     const root = mkdtempSync(join(tmpdir(), 'gate-cn12-'))
@@ -28406,7 +28412,7 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
     }
   })
 
-  check('G-CX1 ⓒ 데몬 배선 — resolve 블록이 buyFillsToNotify 를 buyFillMessage 로 보낸다 · 주문 시점 빌더는 buyMessage 1곳', () => {
+  check('G-CX1 ⓒ 데몬 배선 — resolve 블록이 buyFillsToNotify 를 buyFillMessage 로 보낸다 · 주문 시점 빌더는 buyMessage 2곳(낮 진입 · 종가 매수)', () => {
     const d = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8').replace(/\r\n/g, '\n')
     const i = d.indexOf('for (const b of r.buyFillsToNotify ?? [])')
     assert.ok(i > 0, 'buyFillsToNotify 순회가 없다')
@@ -28415,7 +28421,7 @@ console.log('\n후보 CV — 1단계 예산 정렬 · BUDGET_BELOW_ONE_SHARE (G-
     // resolve 결과 처리 블록 안이어야 한다(밖이면 r 이 다른 값이다)
     const j = d.indexOf('const r = await resolvePendingOrders(positionsData.positions')
     assert.ok(j > 0 && j < i && i < d.indexOf('for (const u of r.unconfirmedExpired ?? [])'), 'buyFillsToNotify 순회 위치가 resolve 블록 밖이다')
-    assert.equal((d.match(/\bbuyMessage\(\{/g) ?? []).length, 1, '주문 시점 buyMessage 호출이 1곳이 아니다')
+    assert.equal((d.match(/\bbuyMessage\(\{/g) ?? []).length, 2, '주문 시점 buyMessage 호출이 2곳(낮 진입 · 종가 매수 HB)이 아니다')
   })
 }
 
@@ -29984,12 +29990,13 @@ console.log('\n후보 DJ — 알림 체결가 반올림 · 전략 이름 (G-DJ1 
     const s0 = dj.sellMessage({ ticker: '011200', name: 'HMM', qty: 20, market: true, reason: 'STOP_LOSS', strategyTag: tag, mode: 'paper', ts })
     assert.ok(s0.includes(`전략  ${tag}`) && !s0.includes('신호  '), s0)
     const d = readFileSync(join(REPO_ROOT_PATH, 'engine', 'daemon.mjs'), 'utf8')
-    assert.equal((d.match(/strategyName: strategyDisplayName\(/g) ?? []).length, 2, '매수·매도 알림 2곳이 전략 이름을 넘기지 않는다')
+    assert.equal((d.match(/strategyName: strategyDisplayName\(/g) ?? []).length, 3, '매수 2곳(낮·종가)·매도 1곳이 전략 이름을 넘기지 않는다')
     assert.match(d, /strategyName: strategyDisplayName\(c\.strategyKey\),/)
     assert.match(d, /strategyName: strategyDisplayName\(sig\.strategyKey\),/)
     const fn = d.slice(d.indexOf('function strategyDisplayName('), d.indexOf('\n}\n', d.indexOf('function strategyDisplayName(')))
     assert.ok(fn.includes('strategies?.[key]?.display_name'), '이름 원천이 display_name 이 아니다')
-    assert.equal((d.match(/strategyDisplayName\(/g) ?? []).length, 3, 'strategyDisplayName 이 알림 밖(판정 축)에서 쓰인다')
+    assert.equal((d.match(/strategyDisplayName\(/g) ?? []).length, 4, 'strategyDisplayName 이 알림 밖(판정 축)에서 쓰인다') // 정의 1 + 알림 3(낮 매수 · 매도 · 종가 매수 HB)
+    assert.match(d, /strategyName: strategyDisplayName\(OVERNIGHT_KEY\),/)
   })
 }
 
@@ -30861,8 +30868,8 @@ console.log('\nDN-8 주도주 L1 — 판정 · 재배치 · 계획 · 마지막 
       ['상한항 제거', [['const m = Math.min(L1_RISK_REF_PCT / d, L1_RISK_CAP_PCT / positionSizePct)', 'const m = L1_RISK_REF_PCT / d']]],
       ['1주 판정을 기본 예산으로', [['if (Math.floor(budgetKRW / maxPrice) < 1)', 'if (Math.floor(baseBudgetKRW / maxPrice) < 1)']]],
     ], esExtra)
-    // 상한 설계값 ≤ AC 종목당 상한(apply-plan 소유) — 넘으면 계획마다 apply-plan 이 거부한다
-    const ac = Number(/const MAX_POSITION_SIZE_PCT = (\d+)/.exec(l1Src('scripts/apply-plan.mjs'))?.[1])
+    // 상한 설계값 ≤ AC 종목당 상한(risk.mjs 소유 · apply-plan 이 거부) — 넘으면 계획마다 apply-plan 이 거부한다
+    const ac = Number(/const MAX_POSITION_SIZE_PCT = (\d+)/.exec(l1Src('engine/risk.mjs'))?.[1])
     assert.ok(Number.isFinite(ac) && L1M.L1_RISK_CAP_PCT <= ac, `L1_RISK_CAP_PCT ${L1M.L1_RISK_CAP_PCT} > AC ${ac}`)
   })
   check('G-ES2 배선(소스) — planLeaderCandidate·apply-plan 이 leaderRiskBudget(·leaderBudgetViolation) 1벌만 · oneShareBudget 본문 불변 · apply-plan 대조는 현금 축소 factor 앞', () => {
@@ -30980,7 +30987,7 @@ console.log('\nDN-8 주도주 L1 — 판정 · 재배치 · 계획 · 마지막 
   check('G-L1-10 eodExitLabel 새 라벨 · REASON 키 집합 불변 · 교체 예약은 기존 EOD_LIQUIDATE 경로로 전량', () => {
     assert.equal(eodExitLabel('L1_ROTATION_OUT'), '🔵 주도주 주간 교체 청산')
     assert.equal(eodExitLabel('CORE_REBALANCE_OUT'), '🔵 월간 보유 리밸런싱 탈락 청산', '옛 라벨이 바뀌었다(재사용 금지 · 라벨 유지)')
-    assert.deepEqual(Object.keys(REASON).sort(), ['AFTERNOON_EXIT', 'DAILY_LOSS_LIQUIDATE', 'EOD_LIQUIDATE', 'PLAN_ENTRY_1', 'PLAN_ENTRY_2', 'REGIME_EXIT', 'STOP_LOSS', 'TAKE_PROFIT_1', 'TAKE_PROFIT_2', 'TRAILING_STOP'])
+    assert.deepEqual(Object.keys(REASON).sort(), ['AFTERNOON_EXIT', 'DAILY_LOSS_LIQUIDATE', 'EOD_LIQUIDATE', 'OVERNIGHT_ENTRY', 'OVERNIGHT_OPEN', 'PLAN_ENTRY_1', 'PLAN_ENTRY_2', 'REGIME_EXIT', 'STOP_LOSS', 'TAKE_PROFIT_1', 'TAKE_PROFIT_2', 'TRAILING_STOP'])
     const s = evaluateEodExit({ ...l1Pos('200005'), eodExit: { reason: 'L1_ROTATION_OUT', scheduledAt: 'NEXT_OPEN' } })
     assert.equal(s?.reason, REASON.EOD_LIQUIDATE)
     assert.equal(s?.qty, 10)
@@ -40867,4 +40874,825 @@ console.log('\n후보 GV — 주문 접수 여부 불명 · 포지션 저장 실
   })
   rmSync(haTmp, { recursive: true, force: true })
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 후보 HB — 종가에 사서 다음 날 시가에 판다 (G-HB1 ~ G-HB18 · 스펙 docs/WORK-2026-12-30-hb-overnight-engine-merge-spec.md §7)
+//
+// 상한·창·파일 검사는 순수 함수로 재고, 순서·재기동·중복은 **진짜 데몬의 메인 루프**를 가짜 시계와 가짜 KIS 장부 위에서 돌려 잰다.
+// 드라이런은 곧바로 체결된 것으로 치므로 부분 체결과 개장 전 대기를 확인하지 못한다 — 그 둘은 이 시뮬레이션만 확인한다.
+// ─────────────────────────────────────────────────────────────────────────────
+console.log('\n후보 HB — 종가 매수·다음 날 시가 매도 (G-HB1 ~ G-HB18)')
+{
+  const HB = await import('../engine/nightClose.mjs')
+  const HBR = await import('../engine/strategyRules.mjs')
+  const NK = HB.OVERNIGHT_KEY
+  const kst = (iso) => Date.parse(`${iso}+09:00`)
+  const D1 = '2026-12-28' // 월
+  const D2 = '2026-12-29' // 화
+  const D3 = '2026-12-30' // 수
+
+  /**
+   * 데몬 한 프로세스의 앞단(`--import`). 시계는 가짜다 — 잠은 그만큼 시계를 밀고 곧바로 깬다(하루가 몇 초에 돈다).
+   * KIS 는 장부 파일 하나로 흉내낸다: 마감 단일가 매수는 15:30, 개장 전 매도는 09:00, 정규장 주문은 곧바로 체결된다.
+   * ⚠️ 문자열로 자식에게 넘긴다 — 바깥 변수를 쓰지 마라.
+   */
+  const hbPreload = async ({ from, until, book, events, faults }) => {
+    const fs = await import('node:fs')
+    const Real = Date
+    let shift = Real.parse(from) - Real.now()
+    globalThis.Date = class extends Real {
+      constructor(...a) {
+        super(...(a.length ? a : [Real.now() + shift]))
+      }
+      static now() {
+        return Real.now() + shift
+      }
+    }
+    const stop = Real.parse(until)
+    const todo = [...events].sort((a, b) => Real.parse(a[0]) - Real.parse(b[0]))
+    const realTimeout = globalThis.setTimeout
+    const turn = () => {
+      while (todo.length && Date.now() >= Real.parse(todo[0][0])) {
+        const [, file, text] = todo.shift()
+        if (/(price|held|cashSeq)$/.test(file)) {
+          const b = load()
+          Object.assign(b[file.split(/[\\/]/).at(-1)], JSON.parse(text))
+          save(b)
+        } else fs.writeFileSync(file, text)
+      }
+      if (Date.now() >= stop) process.exit(77) // 전원이 나갔다 — 정리 없이 죽는다
+    }
+    globalThis.setTimeout = (fn, ms = 0, ...a) => {
+      shift += ms > 0 && ms <= 10_000 ? ms : 0
+      turn()
+      return ms <= 10_000 ? setImmediate(fn, ...a) : realTimeout(fn, ms, ...a) // 타이머 해상도(약 15ms)를 매 바퀴 물지 않는다
+    }
+    const load = () => JSON.parse(fs.readFileSync(book, 'utf8'))
+    const save = (b) => fs.writeFileSync(book, JSON.stringify(b))
+    const kstAt = (ms) => new Real(ms + 9 * 3_600_000).toISOString()
+    const day = (ms) => kstAt(ms).slice(0, 10)
+    const hms = (ms) => kstAt(ms).slice(11, 19)
+    /** 지금까지 체결된 수량 — 단일가는 그 시각이 지나야 체결된다. */
+    const got = (o, now = Date.now()) => {
+      if (o.noFill) return 0
+      const t = hms(o.at)
+      const when = t < '09:00:00' ? Real.parse(`${day(o.at)}T09:00:00+09:00`) : t >= '15:20:00' ? Real.parse(`${day(o.at)}T15:30:00+09:00`) : o.at
+      return now >= when ? (o.fill ?? o.qty) : 0
+    }
+    const heldNow = (b) => {
+      const m = { ...b.held }
+      for (const o of b.orders) m[o.ticker] = (m[o.ticker] ?? 0) + (o.side === 'buy' ? 1 : -1) * got(o)
+      return m
+    }
+    const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } })
+    globalThis.fetch = async (u, init) => {
+      shift += 50
+      const url = new URL(String(u))
+      if (url.host === 'api.telegram.org') {
+        const b = load()
+        b.sent.push(`${hms(Date.now())} ${JSON.parse(init.body).text}`)
+        save(b)
+        return json({ ok: true, result: {} })
+      }
+      if (url.host !== 'openapivts.gate') throw new Error(`게이트 밖 URL ${url.host}`)
+      const p = url.pathname
+      const q = url.searchParams
+      const b = load()
+      if (p.endsWith('/oauth2/tokenP')) return json({ access_token: 'HB', expires_in: 86_400 })
+      if (p.endsWith('/trading/order-cash')) {
+        const body = JSON.parse(init.body)
+        const buy = init.headers.tr_id === 'VTTC0012U'
+        const f = faults.find((x) => !x.used && x.side === (buy ? 'buy' : 'sell') && (!x.ticker || x.ticker === body.PDNO))
+        const o = { odno: String(1000 + b.asked.length), ticker: body.PDNO, side: buy ? 'buy' : 'sell', qty: Number(body.ORD_QTY), price: Number(body.ORD_UNPR), market: body.ORD_DVSN === '01', at: Date.now() }
+        b.asked.push({ ...o, time: kstAt(o.at).slice(0, 19), reply: f?.reply ?? 'ok' })
+        if (f && !f.always) f.used = true
+        if (!['reject', 'account', 'lost'].includes(f?.reply)) b.orders.push({ ...o, ...(f?.fill !== undefined ? { fill: f.fill } : {}), ...(f?.noFill ? { noFill: true } : {}) })
+        save(b)
+        if (f?.reply === 'reject') return json({ rt_cd: '1', msg_cd: 'APBK0919', msg1: '장운영일자가 주문일과 상이합니다' })
+        if (f?.reply === 'account') return json({ rt_cd: '1', msg_cd: 'GATE0001', msg1: '모의투자 주문이 불가한 계좌입니다' })
+        if (f?.reply === 'unknown' || f?.reply === 'lost') return new Response('<html>502</html>', { status: 502 })
+        return json({ rt_cd: '0', output: { ODNO: o.odno, KRX_FWDG_ORD_ORGNO: '00950', ORD_TMD: hms(o.at).replaceAll(':', '') } })
+      }
+      if (p.endsWith('/trading/order-rvsecncl')) {
+        const o = b.orders.find((x) => x.odno === JSON.parse(init.body).ORGN_ODNO)
+        b.canceled.push(o.odno)
+        Object.assign(o, { canceled: true, noFill: true })
+        save(b)
+        return json({ rt_cd: '0', output: {} })
+      }
+      if (p.endsWith('/inquire-psbl-order')) {
+        const once = b.cashSeq.shift() // 이번 조회만 이 값('x' = 조회 실패)
+        if (once !== undefined) save(b)
+        if (once === 'x' || b.cashDown) return json({ rt_cd: '1', msg1: '게이트 강제 오류' }, 500)
+        return json({ rt_cd: '0', output: { ord_psbl_cash: String(once ?? b.cash - b.orders.filter((o) => o.side === 'buy').reduce((a, o) => a + o.qty * o.price, 0)) } })
+      }
+      if (p.endsWith('/inquire-price')) return json({ rt_cd: '0', output: { stck_prpr: String(b.price[q.get('FID_INPUT_ISCD') ?? q.get('fid_input_iscd')]), stck_prdy_clpr: '10000', stck_sdpr: '10000', stck_oprc: '10000', acml_vol: '1000' } })
+      if (p.endsWith('/inquire-daily-ccld')) {
+        const rows = b.orders.filter((o) => {
+          const d = day(o.at).replaceAll('-', '')
+          const s = { '01': 'sell', '02': 'buy' }[q.get('SLL_BUY_DVSN_CD')]
+          return d >= q.get('INQR_STRT_DT') && d <= q.get('INQR_END_DT') && (!s || s === o.side) && (!q.get('PDNO') || q.get('PDNO') === o.ticker)
+        })
+        const px = (o) => b.fillPrice?.[o.ticker]?.[o.side] ?? b.price[o.ticker]
+        return json({
+          rt_cd: '0',
+          output1: b.hideRows ? [] : rows.map((o) => ({ ord_dt: day(o.at).replaceAll('-', ''), odno: o.odno, orgn_odno: '0000000000', pdno: o.ticker, prdt_name: o.ticker, sll_buy_dvsn_cd: o.side === 'buy' ? '02' : '01', ord_qty: String(o.qty), ord_unpr: String(o.price), tot_ccld_qty: String(got(o)), avg_prvs: String(got(o) ? px(o) : 0), tot_ccld_amt: String(got(o) * px(o)), ord_tmd: hms(o.at).replaceAll(':', ''), cncl_yn: o.canceled ? 'Y' : 'N' })),
+          output2: b.hideSum ? {} : { tot_ord_qty: String(rows.reduce((a, o) => a + o.qty, 0)), tot_ccld_qty: String(rows.reduce((a, o) => a + got(o), 0)), tot_ccld_amt: String(rows.reduce((a, o) => a + got(o) * px(o), 0)) },
+        })
+      }
+      if (p.endsWith('/inquire-balance')) {
+        return json({ rt_cd: '0', output1: Object.entries(heldNow(b)).filter(([, n]) => n > 0).map(([t, n]) => ({ pdno: t, prdt_name: t, hldg_qty: String(n), ord_psbl_qty: String(n), pchs_avg_pric: String(b.fillPrice?.[t]?.buy ?? 10_000), prpr: String(b.price[t]) })), output2: [{ dnca_tot_amt: String(b.cash), tot_evlu_amt: String(b.cash) }] })
+      }
+      return json({ rt_cd: '1', msg1: `모르는 경로 ${p}` }, 404)
+    }
+    turn()
+  }
+
+  const PICKS = [
+    ['005930', 10_000],
+    ['000660', 10_000],
+    ['035420', 10_000],
+  ].map(([ticker, price], i) => ({ rank: i + 1, ticker, name: `n${ticker}`, market: 'KOSPI', price, upperLimit: 13_000 }))
+  const planDoc = (date, o = {}) => ({ date, mode: 'paper', dryRun: false, strategyKey: NK, generatedAt: new Date(kst(`${date}T15:21:50`)).toISOString(), complete: true, marketUp: true, picks: PICKS, ...o })
+  const dayPos = (ticker, o = {}) => ({ ticker, name: `n${ticker}`, market: 'KOSPI', capitalBucket: 'satellite', strategy_key: 'turtle-20d-breakout', qty: 10, avgPrice: 10_000, entryDate: '2026-12-23', holdingDays: 2, stopLoss: { price: 9_500, pct: -5 }, takeProfit: [], lastPrice: 10_000, lastPriceAt: new Date(kst('2026-12-24T15:36:00')).toISOString(), ...o })
+  const nightPos = (ticker, o = {}) => dayPos(ticker, { strategy_key: NK, entryDate: D1, holdingDays: 1, stopLoss: { price: 9_180, pct: -10 }, eodExit: { ...HB.NIGHT_EOD_EXIT }, ...o })
+
+  /** 한 계좌의 며칠. `run(from, until)` 이 데몬을 켜서 `until` 에 전원을 끊는다(15:40 이 먼저면 스스로 끝난다). */
+  const world = async (body, { active = true, regime = 'UPTREND', positions = [], held = null, trades = '', book = {}, equity = false } = {}) => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-hb-'))
+    const st = (f) => join(root, 'state', f)
+    try {
+      mkdirSync(join(root, 'state'))
+      const strategies = structuredClone(SEED_STRATEGIES)
+      const settings = structuredClone(SEED_SETTINGS)
+      if (active) {
+        strategies[NK].active = true
+        for (const k of ['uptrend', 'sideways', 'correction']) settings[`${k}_strategy_keys`] = [...settings[`${k}_strategy_keys`], NK]
+      }
+      writeFileSync(st('strategies.json'), JSON.stringify({ updatedAt: 'T0', strategies }))
+      writeFileSync(st('settings.json'), JSON.stringify({ updatedAt: 'T0', settings }))
+      writeFileSync(st('positions.json'), JSON.stringify({ updatedAt: 'T0', positions }))
+      if (trades) writeFileSync(st('trades.jsonl'), trades)
+      if (equity) writeFileSync(st('daily-risk.json'), JSON.stringify({ date: D1, dryRun: false, baseEquityKRW: 1_000_000, cashKRW: 1_000_000, cashSource: 'kis', establishedAt: new Date(kst(`${D1}T08:55:00`)).toISOString() }))
+      const bookFile = join(root, 'book.json')
+      const w = {
+        st,
+        root,
+        out: '',
+        book: () => JSON.parse(readFileSync(bookFile, 'utf8')),
+        setBook: (o) => writeFileSync(bookFile, JSON.stringify({ ...w.book(), ...o })),
+        asked: (side) => w.book().asked.filter((o) => !side || o.side === side).map((o) => `${o.time.slice(5)} ${o.side} ${o.ticker} ${o.qty}${o.market ? ' 시장가' : ` @${o.price}`}`),
+        pos: () => JSON.parse(readFileSync(st('positions.json'), 'utf8')).positions,
+        rows: () => (existsSync(st('trades.jsonl')) ? readFileSync(st('trades.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []),
+        risk: () => (existsSync(st('daily-risk.json')) ? JSON.parse(readFileSync(st('daily-risk.json'), 'utf8')) : null),
+        sent: (s) => w.book().sent.filter((m) => m.includes(s)).length,
+        run: async (from, until, { events = [], faults = [], regimeName = regime } = {}) => {
+          const today = from.slice(0, 10)
+          writeFileSync(st('regime.json'), JSON.stringify({ asOfDate: today, regime: regimeName, confidence: 0.7, params: {} }))
+          writeFileSync(join(root, 'preload.mjs'), `await (${hbPreload})(${JSON.stringify({ from: `${from}+09:00`, until: `${until}+09:00`, book: bookFile, events: events.map(([t, f, x]) => [`${today}T${t}+09:00`, st(f), x]), faults })})\n`)
+          const r = await agRun(['--import', pathToFileURL(join(root, 'preload.mjs')).href, join(REPO_ROOT_PATH, 'engine', 'daemon.mjs')], {
+            ...agStubEnv(root, 'https://openapivts.gate'),
+            KIS_RATE_LIMIT_PER_SEC: '1000',
+            KIS_LIMITER_ROLE: '',
+            ORDER_UNCONFIRMED_MAX_SEC: '',
+            POLL_HOLDING_SEC: '',
+            MAX_DAILY_LOSS_PCT: '-5',
+            SUPABASE_URL: '',
+            SUPABASE_SERVICE_ROLE_KEY: '',
+            TELEGRAM_BOT_TOKEN: `123456:${'a'.repeat(35)}`,
+            TELEGRAM_CHAT_ID: '12345',
+          })
+          w.out += r.out
+          assert.ok(r.code === 77 || r.code === 0, `데몬 exit ${r.code}\n${r.out.slice(-3000)}`)
+          assert.ok(!/tick 예외|fatal:/.test(r.out), `데몬에서 예외가 났다\n${r.out.split('\n').filter((l) => /예외|fatal|Error/.test(l)).slice(0, 8).join('\n')}`)
+          return r
+        },
+      }
+      writeFileSync(bookFile, JSON.stringify({ cash: 1_000_000, held: held ?? Object.fromEntries(positions.map((p) => [p.ticker, p.qty])), price: Object.fromEntries([...PICKS.map((x) => x.ticker), ...positions.map((p) => p.ticker)].map((t) => [t, 10_000])), orders: [], asked: [], canceled: [], sent: [], cashSeq: [], ...book }))
+      return await body(w)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+  const planAt = (t, date, o) => [t, `night-plan-${date}.json`, JSON.stringify(planDoc(date, o))]
+  const PM = [`${D1}T15:18:00`, `${D1}T15:41:00`]
+  const BUYS = (n = 9) => PICKS.slice(0, 2).map((x) => `buy ${x.ticker} ${n} @10200`)
+  const what = (list) => list.map((l) => l.slice(15))
+
+  // ── 1. 꺼져 있으면 아무것도 달라지지 않는다 ──
+  await check('G-HB1 ★★ 전략을 끈 데몬 — 계획 파일이 있어도 매수 0 · 다른 전략의 청산 예약은 09:00 첫 바퀴에 한 번 · 지정가 90초 취소 · 15:15 마감 그대로', async () => {
+    for (const [hm, want] of [['15:14', true], ['15:15', false], ['15:20', false], ['15:27', false]]) assert.equal(canOpenNewPosition(new Date(kst(`${D1}T${hm}:00`))), want, `낮 신규 진입 창이 바뀌었다 (${hm})`)
+    await world(
+      async (w) => {
+        const limit = { orderId: '900', orgNo: '00950', side: 'buy', qty: 5, price: 9_000, market: false, reason: 'PLAN_ENTRY_1', submittedAt: new Date(kst(`${D1}T09:00:00`)).toISOString(), attempts: 1, baseQty: 0 }
+        writeFileSync(w.st('positions.json'), JSON.stringify({ updatedAt: 'T0', positions: [dayPos('068270', { eodExit: { reason: 'STALE_POSITION', scheduledAt: 'NEXT_OPEN' } }), dayPos('012450', { qty: 5, entryDate: D1, pendingOrder: limit })] }))
+        w.setBook({ held: { '068270': 10 }, price: { ...w.book().price, '068270': 10_000, '012450': 10_000 }, orders: [{ odno: '900', ticker: '012450', side: 'buy', qty: 5, price: 9_000, market: false, at: kst(`${D1}T09:00:00`), noFill: true }] })
+        await w.run(`${D1}T08:55:00`, `${D1}T09:04:00`)
+        assert.deepEqual(w.asked().map((l) => l.slice(0, 11) + l.slice(14)), ['12-28T09:00 sell 068270 10 시장가'], '다른 전략의 청산 예약이 09:00 첫 바퀴에 한 번 나가지 않았다')
+        assert.deepEqual([w.book().canceled, w.pos()], [['900'], []], '90초가 지난 낮 지정가가 취소·정리되지 않았다')
+        assert.equal(w.rows().at(-1).reason, undefined, '다른 주문의 체결 줄 모양이 바뀌었다')
+        const before = w.out
+        await w.run(...PM, { events: [planAt('15:18:30', D1), planAt('15:22:00', D1)] })
+        assert.equal(w.asked('buy').length, 0, '꺼 둔 전략이 샀다')
+        assert.ok(!w.out.slice(before.length).includes('종가 매수'), '꺼 둔 전략이 계획 파일을 봤다')
+      },
+      { active: false },
+    )
+  })
+
+  // ── 2. 시간 창 ──
+  await check('G-HB2 ★★ 매수 창 — 15:19:59·15:28:00 은 0 · 15:20:00·15:27:59 는 산다 · 데몬이 15:20 뒤에 떴으면 0 (알림 1)', async () => {
+    for (const [t, want] of [['15:19:59', false], ['15:20:00', true], ['15:27:59', true], ['15:28:00', false], ['09:30:00', false]]) assert.equal(HB.inNightBuyWindow(kst(`${D1}T${t}`)), want, t)
+    const now = kst(`${D1}T15:23:00`)
+    for (const [s, want] of [[`${D1}T15:19:59+09:00`, true], [`${D1}T15:20:00+09:00`, false], [null, false], ['x', false]]) assert.equal(HB.startedBeforeAuction(s, now), want, `기동 ${s}`)
+    await world(async (w) => {
+      await w.run(...PM, { events: [planAt('15:27:59', D1)] }) // 파일이 늦게 왔다 — 다음 tick 은 이미 창 밖이다
+      assert.deepEqual(w.asked(), [], '15:28 뒤에 샀다')
+    })
+    await world(async (w) => {
+      await w.run(`${D1}T15:21:00`, PM[1], { events: [planAt('15:21:55', D1)] })
+      assert.deepEqual([w.asked(), w.pos(), w.sent('오늘 종가 매수 안 함')], [[], [], 1], '15:20 뒤에 뜬 데몬이 샀거나 알리지 않았다')
+    })
+  })
+
+  // ── 3. 파일·전략 재확인 ──
+  await check('G-HB3 ★★ 계획 파일·전략 조건을 하나씩 틀리면 매수 0 · 하락장이면 0 · 손절 판정은 그대로 돈다', async () => {
+    const ctx = { today: D1, mode: 'paper', dryRun: false, nowMs: kst(`${D1}T15:23:00`) }
+    assert.equal(HB.nightPlanProblem(planDoc(D1), ctx), null, '정상 파일을 거부했다')
+    const pick = (o) => ({ picks: [{ ...PICKS[0], ...o }] })
+    const bad = {
+      날짜: { date: D2 }, 모드: { mode: 'live' }, 드라이런: { dryRun: true }, '드라이런 없음': { dryRun: undefined }, 키: { strategyKey: 'x' }, 미완료: { complete: false }, '완료 문자열': { complete: 'true' },
+      '15:20 전': { generatedAt: new Date(kst(`${D1}T15:19:59`)).toISOString() }, '앞날 시각': { generatedAt: new Date(kst(`${D1}T15:23:01`)).toISOString() }, '시각 없음': { generatedAt: undefined },
+      방향: { marketUp: 'true' }, '목록 없음': { picks: null }, 코드: pick({ ticker: '00593A' }), '코드 숫자형': pick({ ticker: 5930 }), 값0: pick({ price: 0 }), '값 문자열': pick({ price: '10000' }), '상한가 없음': pick({ upperLimit: null }), '상한가 아래': pick({ upperLimit: 9_000 }), 시장: pick({ market: 'NXT' }), 이름: pick({ name: '' }), 중복: { picks: [PICKS[0], { ...PICKS[0], rank: 2 }] }, 순위: { picks: [PICKS[1], PICKS[0]] },
+    }
+    for (const [k, o] of Object.entries(bad)) assert.equal(typeof HB.nightPlanProblem(planDoc(D1, o), ctx), 'string', `${k}: 틀린 파일을 받았다`)
+    for (const x of [null, [], 'x']) assert.equal(typeof HB.nightPlanProblem(x, ctx), 'string')
+
+    const on = structuredClone(SEED_STRATEGIES)
+    on[NK].active = true
+    const map = { ...structuredClone(SEED_SETTINGS), uptrend_strategy_keys: [NK], downtrend_strategy_keys: [NK] }
+    const reg = (o = {}) => ({ asOfDate: D1, regime: 'UPTREND', ...o })
+    assert.equal(HB.nightActive(reg(), map, on, D1)?.strategy.max_positions, 2)
+    const put = (o) => ({ ...on, [NK]: { ...on[NK], ...o } })
+    for (const [k, a] of Object.entries({
+      '어제 국면': [reg({ asOfDate: D3 }), map, on], 하락장: [reg({ regime: 'DOWNTREND' }), map, on], '하락장 허용으로 손댄 행': [reg({ regime: 'DOWNTREND' }), map, put({ allowed_regimes: ['DOWNTREND'] })], '국면 없음': [null, map, on],
+      '매핑 밖': [reg(), SEED_SETTINGS, on], 꺼짐: [reg(), map, SEED_STRATEGIES], '진입 정지': [reg(), map, put({ allow_new_entry: false })], '진입 여부 모름': [reg(), map, put({ allow_new_entry: undefined })], '국면 미허용': [reg(), map, put({ allowed_regimes: ['SIDEWAYS'] })], '설정 없음': [reg(), null, on], '전략 없음': [reg(), map, null],
+    })) assert.equal(HB.nightActive(...a, D1), null, `${k}: 켜진 것으로 봤다`)
+
+    // 보유 종목이 15:22 에 손절선 아래로 내려온다 — 밤 매수가 막혀도 손절은 나간다
+    const stopAt = ['15:22:10', 'price', '{"068270":9000}']
+    const cases = [
+      ['하락장', { regime: 'DOWNTREND' }, {}, []],
+      ['모드 불일치', {}, { mode: 'live' }, []],
+      ['시장이 오르지 않음', {}, { marketUp: false }, []],
+      ['정지 파일', {}, {}, [['15:18:20', 'NIGHT_STOP', '']]],
+      ['정상(대조)', {}, {}, []],
+    ]
+    await Promise.all(cases.map(([k, opt, doc, extra]) =>
+      world(async (w) => {
+        await w.run(...PM, { events: [stopAt, planAt('15:22:20', D1, doc), ...extra] })
+        assert.deepEqual(what(w.asked('sell')), ['sell 068270 10 시장가'], `${k}: 손절이 나가지 않았다`)
+        assert.deepEqual(what(w.asked('buy')), k.startsWith('정상') ? BUYS(10) : [], `${k}: 매수`)
+      }, { positions: [dayPos('068270')], ...opt }),
+    ))
+  })
+
+  await check('G-HB3b ★★ 신규 진입이 막힌 동안 매수 0 — 일일 손실 한도에 닿은 뒤에는 계획을 보지도 않는다 · 첫 주문이 계좌 거부·미수로 막히면 둘째 주문 0', async () => {
+    // 15:19 에 한도(−5%)를 넘는 손실 — 전량 청산 + 신규 진입 0
+    await world(async (w) => {
+      await w.run(...PM, { events: [['15:19:00', 'price', '{"068270":8000}'], planAt('15:21:55', D1)] })
+      assert.ok(w.rows().some((r) => r.reason === 'DAILY_LOSS_LIQUIDATE'), '한도에 닿지 않았다(전제)')
+      assert.deepEqual([w.asked('buy'), /종가 매수 (안 함|중단)/.test(w.out)], [[], false], '막힌 상태인데 종가 매수 판정에 들어갔다')
+    }, { positions: [dayPos('068270', { qty: 50, stopLoss: { price: 5_000, pct: -50 } })] })
+    await world(async (w) => {
+      await w.run(...PM, { events: [planAt('15:21:55', D1)], faults: [{ side: 'buy', reply: 'account' }] })
+      assert.deepEqual([what(w.asked()), w.pos(), w.sent('종가 매수 주문 실패')], [BUYS().slice(0, 1), [], 1], '계좌 거부 뒤 둘째 주문을 냈다')
+    })
+    // 첫 조회만 미수다 — 둘째 종목의 조회는 정상이라, 막는 것은 동결뿐이다
+    await world(async (w) => {
+      await w.run(...PM, { events: [planAt('15:21:55', D1), ['15:21:00', 'cashSeq', '[-5]']] })
+      assert.deepEqual([w.asked(), w.sent('미수 상태 감지')], [[], 1], '미수 감지 뒤 둘째 주문을 냈다')
+    })
+  })
+
+  // ── 4. 상한 ──
+  check('G-HB4 ★★ 수량·상한 — 한 종목 20% · 정원(지난밤 종목 포함) · 국면 상한 · 노출 % · 손상된 설정은 0주 · 지정가 = 102% 내림·상한가 이내 · 손절 −10%', () => {
+    const run = (o = {}, s = {}, a = {}) =>
+      HB.planNightOrders({ picks: PICKS, positions: [], baseEquityKRW: 1_000_000, active: { strategy: { ...SEED_STRATEGIES[NK], ...s }, maxPositions: 5, exposurePct: 100, ...a }, strategies: SEED_STRATEGIES, lossTickers: new Set(), ...o })
+    const got = (r) => r.orders.map((x) => [x.ticker, x.qty, x.limit, x.stop])
+    assert.deepEqual(got(run()), [['005930', 9, 10_200, 9_180], ['000660', 9, 10_200, 9_180]])
+    // 설정 손상 = 0주(고쳐 쓰지 않는다)
+    for (const [k, r] of Object.entries({
+      '비중 21': run({}, { position_size_pct: 21 }), '비중 문자열': run({}, { position_size_pct: '10' }), '비중 0': run({}, { position_size_pct: 0 }), '비중 없음': run({}, { position_size_pct: undefined }),
+      '정원 문자열': run({}, { max_positions: '2' }), '정원 소수': run({}, { max_positions: 1.5 }), '정원 0': run({}, { max_positions: 0 }),
+      '국면 상한 문자열': run({}, {}, { maxPositions: '5' }), '국면 상한 없음': run({}, {}, { maxPositions: undefined }),
+      '노출 소수': run({}, {}, { exposurePct: 50.5 }), '노출 문자열': run({}, {}, { exposurePct: '100' }), '노출 음수': run({}, {}, { exposurePct: -1 }), '노출 101': run({}, {}, { exposurePct: 101 }), '노출 없음': run({}, {}, { exposurePct: undefined }), '노출 0': run({}, {}, { exposurePct: 0 }),
+      '기준 자산 0': run({ baseEquityKRW: 0 }), '기준 자산 NaN': run({ baseEquityKRW: NaN }), '보유 시세 모름': run({ positions: [dayPos('068270', { lastPrice: null })] }),
+    })) assert.ok(r.orders.length === 0 && typeof r.reason === 'string', `${k}: ${JSON.stringify(got(r))}`)
+    assert.equal(run({}, { position_size_pct: 20 }).orders[0].qty, 19, '20% 는 허용이다')
+    // 정원·국면 상한
+    assert.deepEqual(got(run({ positions: [nightPos('068270', { qty: 1 })] })).map((x) => x[0]), ['005930'], '남아 있는 지난밤 종목을 정원에 세지 않았다')
+    assert.equal(run({ positions: [nightPos('068270'), nightPos('012450')] }).orders.length, 0)
+    assert.equal(run({ positions: [dayPos('068270', { qty: 1 })] }, {}, { maxPositions: 2 }).orders.length, 1, '국면 동시 보유 상한')
+    // 노출 — 걸린 매수는 지정가로 센다. 모자라면 덜 산다(그 자리를 다른 종목으로 채우지 않는다)
+    assert.deepEqual(got(run({}, {}, { exposurePct: 15 })).map((x) => x[1]), [9, 5])
+    assert.deepEqual(got(run({ positions: [dayPos('068270', { qty: 79 })] })).map((x) => x[1]), [9, 9])
+    const pend = (price) => [dayPos('068270', { qty: 80, pendingOrder: { side: 'buy', qty: 80, price } })]
+    assert.deepEqual([10_000, 11_000].map((p) => run({ positions: pend(p) }, {}, { exposurePct: 90 }).orders.reduce((a, x) => a + x.qty, 0)), [9, 1], '걸린 매수를 지정가로 세지 않았다')
+    assert.deepEqual(got(run({ picks: [PICKS[0], PICKS[1], { ...PICKS[2], price: 100, upperLimit: 130 }] }, {}, { exposurePct: 9 })).map((x) => [x[0], x[1]]), [['005930', 8]], '노출로 빠진 자리를 다음 순위로 채웠다')
+    // 다음 순위로 넘기는 세 경우
+    assert.deepEqual(got(run({ positions: [dayPos('005930', { qty: 1 })] })).map((x) => x[0]), ['000660', '035420'], '이미 가진 종목')
+    assert.deepEqual(got(run({ lossTickers: new Set(['005930']) })).map((x) => x[0]), ['000660', '035420'], '오늘 손실로 판 종목')
+    assert.deepEqual(got(run({ picks: [{ ...PICKS[0], price: 100_000, upperLimit: 130_000 }, ...PICKS.slice(1)] })).map((x) => x[0]), ['000660', '035420'], '한 칸보다 비싼 종목')
+    // 지정가
+    const one = (price, upperLimit) => run({ picks: [{ ...PICKS[0], price, upperLimit }] }, { position_size_pct: 20 }).orders[0]
+    assert.deepEqual([one(12_990, 13_000).limit, one(9_990, 13_000).limit, one(1_234, 1_604).limit], [13_000, 10_180, 1_258], '호가 내림·상한가')
+    // 현금 — 현금 게이트와 같은 식
+    for (const [cash, q] of [[92_259, 9], [92_258, 8], [10_251, 1], [10_250, 0], [0, 0], [-5, 0], [NaN, 0]]) assert.equal(HB.affordableQty(cash, 10_200), q, `현금 ${cash}`)
+  })
+  await check('G-HB4b ★ 현금이 모자라면 아는 현금만큼 줄여 한 번 더 낸다 · 다음 종목이 1주도 못 사면 0', async () => {
+    await world(async (w) => {
+      await w.run(...PM, { events: [planAt('15:21:55', D1)] })
+      assert.deepEqual(what(w.asked()), ['buy 005930 4 @10200'])
+      assert.deepEqual(w.pos().map((p) => [p.ticker, p.qty]), [['068270', 95], ['005930', 4]])
+    }, { positions: [dayPos('068270', { qty: 95 })], book: { cash: 50_000 } })
+  })
+
+  // ── 5. 하루 한 번 ──
+  await check('G-HB5 ★★ 같은 날 두 번째 파일에도 추가 매수 0 · 장부에 오늘의 매수가 있거나 깨진 줄이 있으면 0', async () => {
+    await world(async (w) => {
+      await w.run(...PM, { events: [planAt('15:21:55', D1), planAt('15:24:00', D1, { picks: [{ ...PICKS[2], rank: 1 }] })] })
+      assert.deepEqual(what(w.asked()), BUYS())
+      assert.ok(w.asked().every((l) => l >= '12-28T15:20:00' && l < '12-28T15:28:00'))
+    })
+    const row = (o) => `${JSON.stringify({ ts: new Date(kst(`${D1}T15:21:00`)).toISOString(), ticker: '005930', side: 'buy', strategyKey: NK, dryRun: false, ...o })}\n`
+    await Promise.all([
+      ['오늘 매수 줄', row(), 0],
+      ['오늘 접수 불명 줄', row({ event: 'ORDER_TIMEOUT' }), 0],
+      ['날짜 모르는 매수 줄', row({ ts: 'x' }), 0],
+      ['깨진 줄(어제 것)', `${row({ ts: new Date(kst('2026-12-24T15:21:00')).toISOString() })}{"ts":"2026-12-\n${row({ ts: new Date(kst('2026-12-24T15:22:00')).toISOString() })}`, 0],
+      ['어제 매수 줄', row({ ts: new Date(kst('2026-12-24T15:21:00')).toISOString() }), 2],
+      ['드라이런 줄', row({ dryRun: true }), 2],
+      ['낮 전략 줄', row({ strategyKey: 'turtle-20d-breakout' }), 2],
+    ].map(([k, trades, n]) =>
+      world(async (w) => {
+        await w.run(...PM, { events: [planAt('15:21:55', D1)] })
+        assert.equal(w.asked('buy').length, n, `${k}: 매수 ${w.asked('buy').length}건`)
+      }, { trades, equity: true }),
+    ))
+    // 오늘 손실로 판 종목은 다음 순위로 넘긴다
+    await world(async (w) => {
+      await w.run(...PM, { events: [planAt('15:21:55', D1)] })
+      assert.deepEqual(what(w.asked('buy')), ['buy 000660 9 @10200', 'buy 035420 9 @10200'])
+    }, { trades: row({ event: 'FILL_CONFIRMED', side: 'sell', filledQty: 3, realizedPnl: -100, strategyKey: undefined }), equity: true })
+  })
+
+  // ── 6. 매수 닫기 ──
+  await check('G-HB6 ★★ 10주 중 3주·0주·체결 행 없음 — 3주로 닫힘 · 기록 삭제 · 다음 날 첫 정리로 넘김(그때도 3주) · 90초 취소 0 · 거짓 격리 알림 0', async () => {
+    const one = (o = {}) => ({ picks: [PICKS[0]], ...o })
+    const day1 = (w, o) => w.run(...PM, { events: [planAt('15:21:55', D1, one())], faults: [{ side: 'buy', fill: 3, ...o }] })
+    const FP = { fillPrice: { '005930': { buy: 10_050, sell: 10_300 } } }
+    await world(async (w) => {
+      await day1(w)
+      const p = w.pos()[0]
+      assert.deepEqual([w.pos().length, p.qty, p.avgPrice, !!p.pendingOrder, p.eodExit, p.stopLoss], [1, 3, 10_050, false, { ...HB.NIGHT_EOD_EXIT }, { price: 9_180, pct: -10 }], '3주로 닫히지 않았다')
+      assert.deepEqual([w.book().canceled, w.sent('격리'), w.sent('불가')], [[], 0, 0])
+      assert.ok(w.rows().at(-1).ts >= new Date(kst(`${D1}T15:35:00`)).toISOString(), '15:35 전에 닫았다')
+    }, { book: FP })
+    await world(async (w) => {
+      await day1(w, { fill: 0 })
+      assert.deepEqual([w.pos(), w.sent('다시 주문하지 않습니다'), w.sent('다시 맞으면')], [[], 1, 0], '0주 매수가 기록에 남았다')
+    }, { book: FP })
+    // 체결 행은 0주인데 잔고는 늘어 있다 — 행만 믿고 지우면 실보유가 감시 밖으로 나간다
+    await world(async (w) => {
+      await w.run(...PM, { events: [planAt('15:21:55', D1, one()), ['15:33:00', 'held', '{"005930":3}']], faults: [{ side: 'buy', fill: 0 }] })
+      assert.deepEqual(w.pos().map((p) => [p.qty, !!p.pendingOrder]), [[9, true]], '잔고와 어긋나는데 닫았다')
+    }, { book: FP })
+    await Promise.all([['행 없음 · 3주', { fill: 3 }], ['행 없음 · 0주', { fill: 0 }], ['행 없음 · 전량', { fill: 9 }], ['접수 불명 · 3주', { fill: 3, reply: 'unknown' }]].map(([k, fault]) =>
+      world(async (w) => {
+        const n = fault.fill
+        await day1(w, fault)
+        if (n < 9) {
+          assert.deepEqual([w.pos()[0].qty, !!w.pos()[0].pendingOrder], [9, true], `${k}: 모르는데 단정했다`)
+        }
+        const base1 = w.risk().baseEquityKRW
+        assert.equal(base1, 1_000_000)
+        await w.run(`${D2}T08:55:00`, `${D2}T09:03:00`)
+        assert.deepEqual(what(w.asked('sell')), n ? [`sell 005930 ${n} 시장가`] : [], `${k}: 다음 날 매도`)
+        assert.ok(w.asked('sell').every((l) => l < '12-29T08:59'), `${k}: 개장 전에 팔지 않았다 ${w.asked('sell')}`)
+        assert.deepEqual(w.pos(), [], k)
+        // 기준 자산은 산 수량을 안 뒤에 확정한다 — 안 산 몫(6주)이 분모에 들어가지 않는다
+        const cash = 1_000_000 - 9 * 10_200
+        assert.equal(w.risk().baseEquityKRW, cash + n * 10_050, `${k}: 기준 자산`)
+        assert.ok(w.risk().establishedAt < (n ? w.rows().find((r) => r.side === 'sell').ts : 'Z'), `${k}: 매도가 기준 자산 확정보다 먼저다`)
+        assert.equal(w.sent('기준 자산 미확정'), 0, `${k}: 거짓 경고`)
+      }, { book: { ...FP, hideRows: true } }),
+    ))
+  })
+
+  await check('G-HB6b ★★ 산 수량을 끝내 모르는 아침 — 개장 3분 전에 그 주문을 뺀 보유로 기준 자산을 확정하고 일일 손실 한도가 켜진다 · 뒤늦게 확인돼도 다시 정하지 않는다 · 확정이 막히면 개장 때 1회 알림', async () => {
+    const buyAt = new Date(kst(`${D1}T15:22:00`)).toISOString()
+    // 어제 9주 주문 · 3주 체결 · 체결 행 없음 · 주문 전 잔고를 모른다(baseQty null) → 무엇으로도 확정할 수 없다
+    const stuck = (o = {}) => nightPos('005930', { qty: 9, avgPrice: 10_200, pendingOrder: { orderId: '900', orgNo: '00950', side: 'buy', qty: 9, price: 10_200, market: false, reason: 'OVERNIGHT_ENTRY', submittedAt: buyAt, attempts: 1, baseQty: null }, ...o })
+    const order = { odno: '900', ticker: '005930', side: 'buy', qty: 9, price: 10_200, market: false, at: kst(`${D1}T15:22:00`), fill: 3 }
+    const big = dayPos('068270', { qty: 50, stopLoss: { price: 5_000, pct: -50 } })
+    const opt = (positions, book = {}) => ({ positions, held: { '068270': 50, '005930': 0 }, book: { orders: [order], hideRows: true, cash: 591_800, ...book } })
+    const day = [`${D2}T08:55:00`, `${D2}T09:30:00`]
+    await world(async (w) => {
+      await w.run(...day, { events: [['09:20:00', 'price', '{"068270":8000}']] })
+      assert.deepEqual([w.risk().date, w.risk().baseEquityKRW, w.risk().cashSource], [D2, 1_000_000, 'kis'], '미확정 매수를 뺀 보유로 확정하지 않았다')
+      assert.ok(w.risk().establishedAt >= new Date(kst(`${D2}T08:57:00`)).toISOString() && w.risk().establishedAt < new Date(kst(`${D2}T08:58:00`)).toISOString(), w.risk().establishedAt)
+      assert.deepEqual(w.asked().map((l) => [l.slice(6, 11), l.slice(15)]), [['09:20', 'sell 068270 50 시장가']], '일일 손실 한도가 꺼져 있다')
+      assert.equal(w.rows().find((r) => r.side === 'sell').reason, 'DAILY_LOSS_LIQUIDATE')
+      assert.deepEqual([w.sent('기준 자산 확정(지연'), w.sent('기준 자산 미확정'), w.sent('시가 매도 보류')], [1, 0, 1])
+      assert.deepEqual([w.pos()[0].qty, !!w.pos()[0].pendingOrder], [9, true], '모르는 수량을 단정했다')
+    }, opt([big, stuck()]))
+    // 이미 갖고 있던 4주에 더 산 꼴 — 그 4주는 자산으로 남긴다
+    await world(async (w) => {
+      await w.run(...day)
+      assert.equal(w.risk().baseEquityKRW, 1_000_000 + 4 * 10_200)
+    }, opt([big, stuck({ qty: 13, entryDate: '2026-12-24' })]))
+    // 확정한 뒤 전량 체결이 확인되면 곧바로 팔고, 기준 자산은 그대로다(다시 떠도 같다)
+    await world(async (w) => {
+      await w.run(day[0], `${D2}T09:05:00`)
+      const at = w.risk().establishedAt
+      w.setBook({ orders: [{ ...order, fill: 9 }] })
+      await w.run(`${D2}T09:05:00`, day[1])
+      assert.deepEqual([what(w.asked()), w.pos().map((p) => p.ticker), w.risk().baseEquityKRW, w.risk().establishedAt], [['sell 005930 9 시장가'], ['068270'], 1_000_000, at])
+    }, opt([big, stuck()]))
+    // 다른 주문이 걸려 있으면 기존처럼 기다린다 · 현금 조회가 안 되면 다시 해 본다 — 둘 다 개장 때 한 번 알린다
+    const other = dayPos('012450', { qty: 5, entryDate: D1, pendingOrder: { orderId: '901', side: 'buy', qty: 5, price: 9_000, market: true, reason: 'PLAN_ENTRY_1', submittedAt: buyAt, attempts: 1, baseQty: null } })
+    for (const [k, positions, book] of [['다른 주문', [big, stuck(), other], {}], ['현금 조회 실패', [big, stuck()], { cashDown: true }]]) {
+      await world(async (w) => {
+        await w.run(...day)
+        assert.notEqual(w.risk()?.date, D2, `${k}: 확정했다`)
+        const sent = w.book().sent.filter((m) => m.includes('기준 자산 미확정'))
+        assert.deepEqual([sent.length, sent[0]?.slice(0, 5)], [1, '09:00'], `${k}: 개장 때 알리지 않았다`)
+      }, opt(positions, book))
+    }
+    // 산 수량을 아는 다른 밤 종목은 08:58 부터 판다 — 기준 자산이 그보다 먼저 확정돼 그날 한도가 산다
+    await world(async (w) => {
+      await w.run(...day)
+      assert.deepEqual([what(w.asked()), w.sent('기준 자산 오늘 확정 불가'), w.risk()?.date], [['sell 000660 5 시장가'], 0, D2])
+    }, { ...opt([stuck(), nightPos('000660', { qty: 5 })]), held: { '000660': 5 } })
+    // 08:57 뒤에 켜져도 같다 — 미루지 않고 그 자리에서 확정한다(미루면 첫 바퀴의 매도가 먼저 나간다)
+    for (const from of ['08:58:30', '09:05:00']) {
+      await world(async (w) => {
+        await w.run(`${D2}T${from}`, day[1])
+        assert.deepEqual([what(w.asked()), w.sent('기준 자산'), w.risk()?.date, w.risk()?.baseEquityKRW], [['sell 000660 5 시장가'], 0, D2, 500_000 + 5 * 10_000], from)
+      }, { ...opt([stuck(), nightPos('000660', { qty: 5 })]), held: { '000660': 5 } })
+    }
+    // 그때 현금 조회까지 실패하면 알리고, 되살아나면 그 주문을 뺀 보유로 확정한다
+    await world(async (w) => {
+      await w.run(`${D2}T09:05:00`, day[1])
+      assert.deepEqual([w.sent('기준 자산 미확정'), w.risk()?.date === D2], [1, false])
+      w.setBook({ cashDown: false })
+      await w.run(day[1], `${D2}T09:35:00`)
+      assert.deepEqual([w.risk().date, w.risk().baseEquityKRW], [D2, 1_000_000])
+    }, opt([big, stuck()], { cashDown: true }))
+    // 현금 조회가 안 돼 확정하지 못했어도 판다 — 그날은 기존대로 포기한다(그래도 팔기의 대가)
+    await world(async (w) => {
+      await w.run(...day)
+      assert.deepEqual([what(w.asked()), w.sent('기준 자산 오늘 확정 불가'), w.risk()?.date === D2], [['sell 000660 5 시장가'], 1, false])
+    }, { ...opt([stuck(), nightPos('000660', { qty: 5 })], { cashDown: true }), held: { '000660': 5 } })
+  })
+
+  // ── 7. 재기동 ──
+  await check('G-HB7 ★★ 매수 직후 껐다 켜도 예약이 남고 중복 매수 0 · 산 날에는 팔지 않고 · 다음 날 개장 전에 종목마다 한 번만 판다(파는 도중 재기동 포함)', async () => {
+    await world(async (w) => {
+      await w.run(PM[0], `${D1}T15:22:40`, { events: [planAt('15:21:55', D1)] })
+      assert.deepEqual(w.pos().map((p) => [p.ticker, p.qty, p.strategy_key, p.eodExit, p.pendingOrder.reason, p.entryDate]), PICKS.slice(0, 2).map((x) => [x.ticker, 9, NK, { ...HB.NIGHT_EOD_EXIT }, 'OVERNIGHT_ENTRY', D1]))
+      await w.run(`${D1}T15:24:00`, PM[1], { events: [planAt('15:24:30', D1)] })
+      assert.deepEqual(what(w.asked()), BUYS(), '재기동 뒤 또 샀거나 산 날에 팔았다')
+      assert.deepEqual(w.pos().map((p) => [p.qty, !!p.pendingOrder, p.eodExit?.scheduledAt]), [[9, false, 'OPEN_AUCTION'], [9, false, 'OPEN_AUCTION']])
+      await w.run(`${D2}T08:55:00`, `${D2}T08:56:30`)
+      assert.deepEqual(what(w.asked('sell')), ['sell 005930 9 시장가', 'sell 000660 9 시장가'])
+      assert.deepEqual(w.pos().map((p) => [p.pendingOrder?.reason, p.eodExit?.scheduledAt]), [['OVERNIGHT_OPEN', 'OPEN_AUCTION'], ['OVERNIGHT_OPEN', 'OPEN_AUCTION']], '전송했다고 예약을 지웠다')
+      await w.run(`${D2}T08:57:30`, `${D2}T09:05:00`)
+      assert.deepEqual([w.asked('sell').length, w.pos()], [2, []], '재기동 뒤 또 팔았거나 체결이 정리되지 않았다')
+      assert.equal(w.sent('다음 날 시가 매도'), 4) // 종목마다 주문 1 · 체결 1
+      assert.equal(w.sent('시가 놓침'), 0)
+    })
+    // 주문 줄은 남았는데 보유 저장 전에 꺼졌다 — 장부로 세어 다시 팔지 않는다
+    await world(async (w) => {
+      writeFileSync(w.st('trades.jsonl'), `${JSON.stringify({ ts: new Date(kst(`${D2}T08:55:30`)).toISOString(), ticker: '005930', side: 'sell', qty: 9, reason: 'OVERNIGHT_OPEN', strategyKey: NK, orderId: '1', dryRun: false })}\n`)
+      await w.run(`${D2}T08:56:00`, `${D2}T09:05:00`)
+      assert.deepEqual([w.asked(), w.pos().length], [[], 1], '오늘 이미 낸 매도를 또 냈다')
+    }, { positions: [nightPos('005930', { qty: 9 })] })
+  })
+
+  // ── 8. 개장 전 매도의 불명·거부 ──
+  await check('G-HB8 ★★ 접수 불명·체결 행 없음으로 09:00 을 넘겨도 매도 주문은 1건 · 확정 거부는 09:00 첫 바퀴에, 미접수가 증명되면 풀린 뒤에 다시 판다(시가 놓침 알림) · 증명 없으면 다시 팔지 않는다 · 손절은 산다', async () => {
+    const N = { positions: [nightPos('005930', { qty: 9 })] }
+    const am = [`${D2}T08:55:00`, `${D2}T09:20:00`]
+    await Promise.all([
+      ['불명 · 실제로 접수', { reply: 'unknown' }, 0, false],
+      ['불명 · 접수 · 행 없음', { reply: 'unknown' }, 0, true],
+      ['정상 접수 · 행 없음', {}, 0, true],
+      ['접수 뒤 미체결(거래정지)', { noFill: true }, 1, false],
+    ].map(([k, fault, left, hideRows]) =>
+      world(async (w) => {
+        await w.run(...am, { faults: [{ side: 'sell', ...fault }] })
+        assert.deepEqual([what(w.asked()), w.pos().length], [['sell 005930 9 시장가'], left], `${k}\n${w.out.split('\n').filter((l) => l.includes('005930')).slice(-12).join('\n')}`)
+        if (left) assert.deepEqual(w.pos()[0].eodExit, { ...HB.NIGHT_EOD_EXIT }, `${k}: 팔 예정을 잃었다`)
+        assert.equal(w.sent('격리') + w.sent('확정 불가'), 0, `${k}: 개장 전 대기를 이상으로 알렸다`)
+      }, { ...N, book: { hideRows } }),
+    ))
+    await world(async (w) => {
+      await w.run(...am, { faults: [{ side: 'sell', reply: 'reject' }] })
+      const [a, b, ...rest] = w.asked()
+      assert.ok(a.startsWith('12-29T08:5') && b.startsWith('12-29T09:00') && rest.length === 0, `거부 뒤 재매도: ${w.asked()}`)
+      assert.deepEqual([w.pos(), w.sent('시가 매도 주문 실패'), w.sent('시가 놓침'), w.rows().find((r) => r.side === 'sell').reason], [[], 1, 1, 'EOD_LIQUIDATE'])
+    }, N)
+    // 정규장에서 접수됐다가 거래정지로 안 팔려도 같은 날 매 바퀴 다시 내지 않는다
+    await world(async (w) => {
+      await w.run(...am, { faults: [{ side: 'sell', reply: 'reject' }, { side: 'sell', noFill: true, always: true }] })
+      assert.equal(w.asked().length, 2, `정규장 청산을 되풀이했다: ${w.asked()}`)
+      assert.deepEqual(w.pos()[0].eodExit, { ...HB.NIGHT_EOD_EXIT })
+    }, N)
+    // 미접수가 증명돼 풀리면 그날 정규장에서 다시 판다 — 풀리기 전에 껐다 켜도 같다
+    for (const [k, faults, times] of [
+      ['ⓐ 개장 전 매도가 불명', [{ side: 'sell', reply: 'lost' }], ['08:55', '09:03']],
+      ['ⓑ 개장 전 거부 → 09:00 매도가 불명', [{ side: 'sell', reply: 'reject' }, { side: 'sell', reply: 'lost' }], ['08:55', '09:00', '09:03']],
+    ]) {
+      for (const split of [null, '09:01:30', '09:03:30']) {
+        await world(async (w) => {
+          if (split) await w.run(am[0], `${D2}T${split}`, { faults })
+          await w.run(split ? `${D2}T${split}` : am[0], am[1], { faults: split ? [] : faults })
+          assert.deepEqual([w.asked().map((l) => l.slice(6, 11)), w.pos(), w.sent('시가 놓침')], [times, [], 1], `${k} (재기동 ${split}): ${w.asked()}`)
+          assert.equal(w.rows().find((r) => r.event === 'ORDER_UNCONFIRMED_TIMEOUT').reasonCode, 'NOT_ACCEPTED', `${k}: 장부에 증명이 없다`)
+        }, N)
+      }
+    }
+    // 불명이지만 미접수라는 증명이 없다(요약 조회 실패) — 풀리되 다시 팔지 않는다. 손절선 아래로 내려가면 손절은 나간다
+    for (const [k, events, n] of [['증명 없음', [], 1], ['증명 없음 + 손절', [['09:10:00', 'price', '{"005930":9000}']], 2]]) {
+      await world(async (w) => {
+        await w.run(...am, { faults: [{ side: 'sell', reply: 'lost' }], events })
+        assert.deepEqual([w.asked().length, w.rows().filter((r) => r.reason === 'STOP_LOSS' && !r.event).length], [n, n - 1], `${k}: ${w.asked()}`)
+        assert.ok(w.rows().some((r) => r.event === 'ORDER_UNCONFIRMED_TIMEOUT' && r.outcome === 'RELEASED'), `${k}: 풀리지 않았다(전제)`)
+        assert.deepEqual([w.sent('오늘은 자동으로 다시 팔지 않습니다'), w.sent('새 주문이 나갑니다')], [1, 0], `${k}: 알림이 하지 않을 일을 말한다`)
+        if (n === 1) assert.deepEqual([w.pos()[0].pendingOrder, w.pos()[0].eodExit], [undefined, { ...HB.NIGHT_EOD_EXIT }], k)
+      }, { ...N, book: { hideRows: true, hideSum: true } })
+    }
+    // 전날 낸 매도가 오늘 풀리면 오늘 다시 판다 — '직접 파세요' 라고 하지 않는다
+    const lost = { orderId: null, side: 'sell', qty: 9, price: null, market: true, reason: 'OVERNIGHT_OPEN', status: 'unconfirmed', submittedAt: new Date(kst(`${D1}T08:55:00`)).toISOString(), unconfirmedSince: new Date(kst(`${D1}T08:55:00`)).toISOString(), attempts: 1, baseQty: 9 }
+    await world(async (w) => {
+      await w.run(...am)
+      assert.ok(w.rows().some((r) => r.event === 'ORDER_UNCONFIRMED_TIMEOUT' && r.outcome === 'RELEASED'), '풀리지 않았다(전제)')
+      assert.deepEqual([what(w.asked()), w.sent('자동으로 다시 팔지 않습니다')], [['sell 005930 9 시장가'], 0], '오늘 다시 파는데 직접 팔라고 했다')
+    }, { positions: [nightPos('005930', { qty: 9, entryDate: '2026-12-24', pendingOrder: lost })], book: { hideRows: true, hideSum: true } })
+    // 드라이런 줄의 증명·매도는 실거래 판정에 섞이지 않는다 · 증명 뒤에 낸 매도는 센다
+    const sellRow = (o = {}) => ({ ts: new Date(kst(`${D2}T08:55:00`)).toISOString(), ticker: '005930', side: 'sell', dryRun: false, ...o })
+    const proof = (o = {}) => sellRow({ event: 'ORDER_UNCONFIRMED_TIMEOUT', outcome: 'RELEASED', reasonCode: 'NOT_ACCEPTED', ...o })
+    const sold = (...rows) => HB.soldToday(rows, { dryRun: false, ticker: '005930', today: D2 })
+    assert.deepEqual([sold(), sold(sellRow()), sold(sellRow(), proof()), sold(sellRow(), proof(), sellRow({ event: 'ORDER_TIMEOUT' }))], [false, true, false, true])
+    assert.deepEqual([proof({ dryRun: true }), proof({ ticker: '000660' }), proof({ side: 'buy' }), proof({ reasonCode: 'SUMMARY_ERROR' }), proof({ reasonCode: undefined })].map((x) => sold(sellRow(), x)), [true, true, true, true, true], '다른 줄의 증명으로 풀었다')
+    assert.equal(sold(sellRow({ dryRun: true })), false)
+  })
+
+  // ── 9. 거래정지 ──
+  await check('G-HB9 ★★ 거래정지로 안 팔린 종목은 예약이 남고 다음 거래일에 다시 한 번 판다 · 그날 종가 매수는 나머지 자리로 계속한다', async () => {
+    await world(async (w) => {
+      await w.run(`${D2}T08:55:00`, `${D2}T15:41:00`, { faults: [{ side: 'sell', ticker: '068270', noFill: true, always: true }], events: [planAt('15:21:55', D2)] })
+      assert.deepEqual(what(w.asked()), ['sell 068270 9 시장가', 'buy 005930 10 @10200'], '하루 한 번이 아니거나 남은 자리로 사지 않았다')
+      await w.run(`${D3}T08:55:00`, `${D3}T09:03:00`)
+      assert.deepEqual(w.asked('sell').slice(1).map((l) => l.slice(0, 11) + l.slice(14)), ['12-30T08:55 sell 068270 9 시장가', '12-30T08:55 sell 005930 10 시장가'], `다음 거래일 매도: ${w.asked('sell')}`)
+      assert.deepEqual(w.pos(), [])
+    }, { positions: [nightPos('068270', { qty: 9 })] })
+  })
+
+  // ── 늦게 여는 날 · 시계 ──
+  check('G-HB8b ★ 개장 전 매도 창·체결 확인 시계 — 개장 시각에서 파생(늦게 여는 날 10:00) · 08:58 부터는 기다리지 않는다 · 수량을 모르면 팔지 않는다 · 산 날은 0', () => {
+    const at = (iso, o = {}, list = [nightPos('005930')]) => {
+      const r = HB.nightSellTargets(list, { nowMs: kst(iso), today: iso.slice(0, 10), waiting: false, ...o })
+      return [r.sell.length, r.unknown.length]
+    }
+    for (const [t, want] of [['08:29:59', 0], ['08:30:00', 1], ['08:59:59', 1], ['09:00:00', 0]]) assert.deepEqual(at(`${D2}T${t}`), [want, 0], t)
+    for (const [t, want] of [['09:00:00', 0], ['09:29:59', 0], ['09:30:00', 1], ['09:59:59', 1], ['10:00:00', 0]]) assert.deepEqual(at(`2027-01-04T${t}`), [want, 0], `늦게 여는 날 ${t}`)
+    for (const [t, want] of [['08:57:59', 0], ['08:58:00', 1]]) assert.deepEqual(at(`${D2}T${t}`, { waiting: true }), [want, 0], `기준 자산 대기 ${t}`)
+    const unknown = nightPos('000660', { pendingOrder: { side: 'buy' } })
+    assert.deepEqual([at(`${D2}T08:57:59`, {}, [nightPos('005930'), unknown]), at(`${D2}T08:58:00`, {}, [nightPos('005930'), unknown])], [[0, 0], [1, 1]])
+    assert.deepEqual(at(`${D2}T08:58:00`, {}, [nightPos('005930', { entryDate: D2 }), nightPos('1', { pendingOrder: { side: 'sell' } }), dayPos('2', { eodExit: { reason: 'STALE_POSITION', scheduledAt: 'NEXT_OPEN' } }), nightPos('3', { qty: 0 })]), [0, 0])
+    const clock = (reason, iso) => HB.pendingClockMs({ reason, submittedAt: new Date(kst(iso)).toISOString() })
+    assert.equal(clock('OVERNIGHT_OPEN', `${D2}T08:55:00`), kst(`${D2}T09:00:00`))
+    assert.equal(clock('OVERNIGHT_OPEN', '2027-01-04T09:35:00'), kst('2027-01-04T10:00:00'))
+    assert.equal(clock('OVERNIGHT_ENTRY', `${D1}T15:22:00`), kst(`${D1}T15:30:00`))
+    for (const r of ['STOP_LOSS', 'EOD_LIQUIDATE', 'PLAN_ENTRY_1']) assert.equal(clock(r, `${D2}T08:55:00`), kst(`${D2}T08:55:00`), `${r}: 다른 주문의 시계가 바뀌었다`)
+  })
+
+  // ── 10. 재배치 ──
+  check('G-HB10 ★★ 재배치 — 종가가 손절선 아래·보유 6일·수익 +10% 여도 예약과 손절선이 그대로고 보유일만 +1 · 다른 전략은 STOP_BELOW_CLOSE 그대로', () => {
+    const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'gate-hb-roll-')))
+    try {
+      writeFileSync(join(root, 'state', 'regime.json'), JSON.stringify({ asOfDate: kstParts().isoDate, regime: 'UPTREND', params: { stopLossPct: -4, takeProfit1Pct: 6 } }))
+      const positions = [nightPos('700001', { lastPrice: 9_000 }), nightPos('700002', { holdingDays: 6 }), nightPos('700003', { lastPrice: 11_000 }), nightPos('700004', { lastPrice: 9_000, pendingOrder: { side: 'buy', qty: 10, orderId: 'P' } }), dayPos('300001', { lastPrice: 9_000 })]
+      writeFileSync(join(root, 'state', 'positions.json'), JSON.stringify({ updatedAt: 'T0', positions }))
+      const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'rollover-lines.mjs')], { env: { ...process.env, STOCK_ROOT: root, TELEGRAM_BOT_TOKEN: '', TELEGRAM_CHAT_ID: '' }, encoding: 'utf8', timeout: 30_000 })
+      assert.equal(r.status, 0, `exit ${r.status}: ${`${r.stdout}${r.stderr}`.slice(-1500)}`)
+      const saved = JSON.parse(readFileSync(join(root, 'state', 'positions.json'), 'utf8')).positions
+      for (const p of saved.slice(0, 4)) {
+        const was = positions.find((x) => x.ticker === p.ticker)
+        assert.deepEqual([p.eodExit, p.stopLoss, p.takeProfit, p.trailingStop, p.holdingDays], [was.eodExit, was.stopLoss, [], undefined, was.holdingDays + 1], `${p.ticker} 의 선·예약이 바뀌었다`)
+      }
+      assert.deepEqual(saved[4].eodExit, { reason: 'STOP_BELOW_CLOSE', scheduledAt: 'NEXT_OPEN' })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  // ── 12. 낮 후보 ──
+  check('G-HB12 ★★ 낮 후보 배정 0(매핑해도) · 손으로 쓴 낮 계획에 넣으면 전체 거부', () => {
+    for (const c of [{}, { indicators: {} }, { indicators: { prevClose: 1, leaderRank: 1, eiRank: 1, panicRank: 1 } }]) assert.equal(HBR.matchesCandidate(c, NK), false, '낮 후보에 적격이다')
+    assert.equal(HBR.matchesCandidate({}, 'user-made'), true, '규칙 없는 전략의 적격(G-D13)이 바뀌었다')
+    const day = kstParts().isoDate
+    const cand = (strategyKey) => ({ ticker: '005930', name: 'x', market: 'KOSPI', capitalBucket: 'satellite', strategyKey, budgetKRW: 100_000, entry: { mode: 'LIMIT_ON_DIP', minPrice: 9_000, maxPrice: 10_100, splits: [{ seq: 1, pctOfBudget: 100, price: 10_000 }] }, stopLoss: { price: 8_900, pct: -10 }, takeProfit: [], rationale: 'x' })
+    const strategies = { ...SEED_STRATEGIES, [NK]: { ...SEED_STRATEGIES[NK], active: true } }
+    const root = seedStrategiesFile(mkdtempSync(join(tmpdir(), 'gate-hb-apply-')), strategies)
+    try {
+      writeFileSync(join(root, 'draft.json'), JSON.stringify({ asOfDate: day, regime: 'UPTREND', cashKRW: 1_000_000, warnings: [], candidates: [cand(NK)], capitalPlan: { baseEquityKRW: 1_000_000, regimeSatelliteCapKRW: 1_000_000, regimeMaxPositions: 5, regimeExposurePct: 100 } }))
+      const r = spawnSync(process.execPath, [join(REPO_ROOT_PATH, 'scripts', 'apply-plan.mjs'), join(root, 'draft.json'), '--no-price-check', '--no-cash-check'], { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 30_000 })
+      assert.equal(r.status, 1)
+      assert.match(`${r.stdout}${r.stderr}`, /낮 계획에 넣을 수 없는 전략/)
+      assert.equal(existsSync(join(root, 'state', `plan-${day}.json`)), false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  await check('G-HB13 ★ 출하 상태 — 전략 행 값·active:false·기본 매핑 0 · 기존 설치에 꺼진 채 채워진다 · 하락장 허용 목록 무변경 · 고르는 쪽이 읽는 모듈에 주문 import 0 · 알림 문구', async () => {
+    const s = SEED_STRATEGIES[NK]
+    assert.deepEqual([s.strategy_key, s.active, s.allow_new_entry, s.max_positions, s.position_size_pct, s.stop_loss_pct, s.max_daily_loss_pct, s.allowed_regimes], [NK, false, true, 2, 10, -10, -5, ['UPTREND', 'SIDEWAYS', 'CORRECTION']])
+    assert.ok(!JSON.stringify(SEED_SETTINGS).includes(NK), '출하 매핑에 들어 있다')
+    const src = readFileSync(join(REPO_ROOT_PATH, 'engine', 'nightClose.mjs'), 'utf8')
+    assert.ok(!/from '\.\/(kis|executor|daemon)/.test(src))
+    assert.ok(!readFileSync(join(REPO_ROOT_PATH, 'engine', 'state.mjs'), 'utf8').includes(NK), '하락장 허용 목록 파일에 이 키가 있다')
+    const root = mkdtempSync(join(tmpdir(), 'gate-hb-seed-'))
+    try {
+      const old = structuredClone(SEED_STRATEGIES)
+      delete old[NK]
+      seedStrategiesFile(root, old)
+      writeFileSync(join(root, 'state', 'settings.json'), JSON.stringify({ updatedAt: 'T0', settings: { ...SEED_SETTINGS, uptrend_strategy_keys: ['macd-cross'] } }))
+      const r = spawnSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'seed-strategies.mjs')).href)}); m.ensureLocalSeed(() => {})`], { env: { ...process.env, STOCK_ROOT: root }, encoding: 'utf8', timeout: 30_000 })
+      assert.equal(r.status, 0, r.stderr)
+      const now = JSON.parse(readFileSync(join(root, 'state', 'strategies.json'), 'utf8')).strategies
+      assert.deepEqual(now[NK], s, '기존 설치에 전략 행이 채워지지 않았다')
+      assert.deepEqual(JSON.parse(readFileSync(join(root, 'state', 'settings.json'), 'utf8')).settings.uptrend_strategy_keys, ['macd-cross'], '기존 매핑이 바뀌었다')
+      assert.equal(Object.keys(now).length, Object.keys(old).length + 1)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+    assert.match(eodExitLabel('OVERNIGHT_OPEN'), /시가 놓침/)
+    assert.equal(eodExitLabel('OVERNIGHT_X'), null)
+  })
+
+  // ── 고르기(`scripts/night-pick.mjs` · R1~R3) — 순수 함수와 "KIS 0회" 를 잰다. 실제 시세 응답은 S3 몫이다.
+  const NP = await import('../scripts/night-pick.mjs')
+  const NM = await import('../scripts/analysis/night-model.mjs')
+  const { LIMITER_ROLE_ENV } = await import('../engine/kis/limiter.mjs')
+  const npSrc = readFileSync(join(REPO_ROOT_PATH, 'scripts', 'night-pick.mjs'), 'utf8')
+
+  await check('G-HB11 ★★ 고르는 프로그램 — 한도 역할이 owner·exclusive·미지정이면 KIS 0회 · 꺼져 있으면 자식도 0 · 주문 모듈 import 0', () => {
+    assert.ok(!/kis\/order\.mjs'|executor\.mjs'|\/daemon\.mjs'/.test(npSrc.replace(/^ \*.*$/gm, '')), '주문 경로를 import 한다')
+    const root = mkdtempSync(join(tmpdir(), 'gate-hb-pick-'))
+    try {
+      mkdirSync(join(root, 'state'), { recursive: true })
+      const pre = join(root, 'pre.mjs')
+      writeFileSync(pre, `import fs from 'node:fs'\nglobalThis.fetch = async (u) => { fs.appendFileSync(${JSON.stringify(join(root, 'calls.txt'))}, new URL(String(u)).host + '\\n'); throw new Error('막음') }\n`)
+      const go = (args, role) => {
+        const env = { ...process.env, STOCK_ROOT: root, TELEGRAM_BOT_TOKEN: '', TELEGRAM_CHAT_ID: '' }
+        delete env[LIMITER_ROLE_ENV]
+        if (role) env[LIMITER_ROLE_ENV] = role
+        return spawnSync(process.execPath, ['--import', pathToFileURL(pre).href, join(REPO_ROOT_PATH, 'scripts', 'night-pick.mjs'), ...args], { env, encoding: 'utf8', timeout: 60_000 })
+      }
+      for (const role of ['owner', 'exclusive', null]) {
+        const r = go(['--worker'], role)
+        assert.equal(r.status, 1, `${role}: ${r.stdout}${r.stderr}`)
+        assert.match(r.stdout, /limiter 역할이 guest 가 아니다/, String(role))
+      }
+      const off = go([]) // 국면·전략 파일이 없다 = 꺼짐
+      assert.equal(off.status, 0, off.stderr)
+      assert.match(off.stdout, /NIGHT_PICK_RESULT \{"written":false/)
+      assert.ok(!existsSync(join(root, 'calls.txt')), `밖으로 나간 호출이 있다: ${existsSync(join(root, 'calls.txt')) && readFileSync(join(root, 'calls.txt'), 'utf8')}`)
+      assert.deepEqual(readdirSync(join(root, 'state')).filter((f) => f.startsWith('night-plan')), [])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+    // 역할은 부모가 심고, 일꾼은 KIS 설정을 읽기도 전에 확인한다.
+    assert.match(npSrc, /\[LIMITER_ROLE_ENV\]: 'guest'/)
+    const w = npSrc.slice(npSrc.indexOf('async function worker()'))
+    assert.ok(w.indexOf("limiterRole() !== 'guest'") > 0 && w.indexOf("limiterRole() !== 'guest'") < w.indexOf('kisConfig()'))
+    // 마감 확인은 한도를 기다린 **뒤**, 보내기 **전**이다(기다리는 동안 15:26 을 넘긴다).
+    const ask = npSrc.slice(npSrc.indexOf('async function askKis'), npSrc.indexOf('/** 빠진 일봉'))
+    assert.ok(ask.indexOf('await acquire()') < ask.indexOf("at('15:26:00')") && ask.indexOf("at('15:26:00')") < ask.indexOf('await fetch('))
+  })
+
+  check('G-HB14 ★ 고르기를 돌지 않는 날 — 휴장·늦게 여는 날과 그 전날·하락장·국면 없음·전략 꺼짐·데몬 없음·15:20 뒤', () => {
+    const on = { ...SEED_STRATEGIES, [NK]: { ...SEED_STRATEGIES[NK], active: true } }
+    const base = { now: new Date(kst('2026-12-29T15:05:00')), regime: { asOfDate: '2026-12-29', regime: 'UPTREND' }, settings: { ...SEED_SETTINGS, uptrend_strategy_keys: [NK] }, strategies: on, daemonPid: 7, heartbeat: { pid: 7 } }
+    assert.equal(NP.skipReason(base), null)
+    const no = (o, re) => assert.match(String(NP.skipReason({ ...base, ...o })), re)
+    const day = (d) => ({ now: new Date(kst(`${d}T15:05:00`)), regime: { asOfDate: d, regime: 'UPTREND' } })
+    no(day('2026-12-27'), /거래일/)
+    no(day('2026-12-30'), /개장이 늦다/) // 다음 거래일(2027-01-04)이 10시 개장
+    no({ regime: { asOfDate: '2026-12-28', regime: 'UPTREND' } }, /국면/)
+    no({ regime: null }, /국면/)
+    no({ regime: { asOfDate: '2026-12-29', regime: 'DOWNTREND' } }, /하락장/)
+    no({ strategies: SEED_STRATEGIES }, /꺼져/)
+    no({ settings: SEED_SETTINGS }, /꺼져/)
+    no({ strategies: { ...on, [NK]: { ...on[NK], allow_new_entry: false } } }, /꺼져/)
+    no({ daemonPid: null }, /데몬/)
+    no({ heartbeat: { pid: 8 } }, /데몬/)
+    no({ now: new Date(kst('2026-12-29T15:20:00')) }, /15:20/)
+  })
+
+  await check('G-HB15 ★★ 시세가 하나라도 비면 고르지 않는다 — 실패한 묶음만 다시 받고 재시도는 15번까지 · 마감 뒤에는 멈춘다 · 빈 칸을 0 으로 읽지 않는다', async () => {
+    const G = Array.from({ length: 34 }, (_, i) => [String(i).padStart(6, '0')])
+    const row = (c) => ({ inter_shrn_iscd: c })
+    const run = async (fail) => {
+      let n = 0
+      const seen = []
+      const r = await NP.collect(G, async (c) => (seen.push(c[0]), fail(++n, c[0], seen) ?? { ok: true, rows: c.map(row) }))
+      return { ...r, n, seen }
+    }
+    const bad = { ok: false, why: 'x' }
+    const ok = await run(() => null)
+    assert.deepEqual([ok.rows.size, ok.n, ok.retries], [34, 34, 0])
+    const two = await run((n) => (n === 3 || n === 9 ? bad : null))
+    assert.deepEqual([two.rows.size, two.n, two.seen.slice(34)], [34, 36, [G[2][0], G[8][0]]])
+    const many = await run((n) => (n <= 16 ? bad : null))
+    assert.deepEqual([many.rows, many.n], [null, 34], '첫 바퀴에 16묶음이 실패하면 다시 받지 않는다')
+    const stuck = await run((_n, c) => (c === G[0][0] ? bad : null))
+    assert.deepEqual([stuck.rows, stuck.n, stuck.retries], [null, 34 + NP.MAX_RETRY, NP.MAX_RETRY])
+    const late = await run((n) => (n >= 10 ? { late: true } : null))
+    assert.deepEqual([late.rows, late.n], [null, 10])
+
+    const prev = ['005930', '삼성전자', 1, 1, 1, 1000, 1, 1, 5e12]
+    const q = { inter2_oprc: '1000', inter2_hgpr: '1100', inter2_lwpr: '990', inter2_prpr: '1050', acml_vol: '10', acml_tr_pbmn: '10500', inter2_sdpr: '1000', inter2_prdy_clpr: '1000' }
+    assert.deepEqual(NP.todayBar(q, prev), ['005930', '삼성전자', 1000, 1100, 990, 1050, 10, 10500, 5.25e12, null, null, 50])
+    for (const k of Object.keys(q)) assert.equal(NP.todayBar({ ...q, [k]: '' }, prev), null, `${k} 빈 칸`)
+    assert.equal(NP.todayBar({ ...q, inter2_prdy_clpr: '999' }, prev), null)
+    const codes = Array.from({ length: 200 }, (_, i) => String(i))
+    const rows = (n, o = () => ({})) => new Map(codes.slice(0, n).map((c, i) => [c, { ...q, ...o(i) }]))
+    const pr = (m) => NP.quoteProblem(codes, m, () => 1000)
+    assert.equal(pr(rows(198)), null)
+    assert.match(pr(rows(197)), /온 종목/)
+    assert.match(pr(rows(200, (i) => (i < 21 ? { inter2_oprc: '0' } : {}))), /시가/)
+    assert.match(pr(rows(200, (i) => (i < 5 ? { inter2_prdy_clpr: '1' } : {}))), /전일 종가/)
+  })
+
+  check('G-HB16 ★★ 고른 결과를 데몬이 그대로 읽는다 — 형식 검사 통과 · 영문 코드는 빼되 순위 번호 유지 · 지정가·수량 0 · 시장이 안 올랐거나 계산 불가면 marketUp:false', () => {
+    const list = [['005930', 0], ['0004B0', 0], ['131970', 1]].map(([c, mk]) => ({ c, nm: `이름${c}`, mk }))
+    const rows = new Map(list.map((r) => [r.c, { inter2_prpr: '10000', inter2_mxpr: '12000' }]))
+    const now = kst('2026-12-29T15:22:00')
+    const mk = (up, hb = { mode: 'paper', dryRun: false }) => JSON.parse(JSON.stringify(NP.planOf({ date: '2026-12-29', heartbeat: hb, generatedAt: new Date(now - 5_000).toISOString(), up, list, rows })))
+    const p = mk(0.01)
+    assert.equal(HB.nightPlanProblem(p, { today: '2026-12-29', mode: 'paper', dryRun: false, nowMs: now }), null)
+    assert.deepEqual(p.picks, [
+      { rank: 1, ticker: '005930', name: '이름005930', market: 'KOSPI', price: 10000, upperLimit: 12000 },
+      { rank: 3, ticker: '131970', name: '이름131970', market: 'KOSDAQ', price: 10000, upperLimit: 12000 },
+    ])
+    assert.deepEqual([mk(0).marketUp, mk(-0.01).marketUp, mk(NaN).marketUp], [false, false, false])
+    assert.match(HB.nightPlanProblem(mk(0.01, { mode: 'live', dryRun: false }), { today: '2026-12-29', mode: 'paper', dryRun: false, nowMs: now }), /모드/)
+  })
+
+  check('G-HB17 ★ 계산 한 벌 — 재확인 계산기와 고르기가 같은 모듈을 쓴다 · 쉬는 날 빈 파일은 날로 세지 않고 한 시장만 있는 날은 알린다 · 창은 270일', () => {
+    for (const f of ['scripts/analysis/night-check.mjs', 'scripts/night-pick.mjs']) {
+      const s = readFileSync(join(REPO_ROOT_PATH, f), 'utf8')
+      assert.match(s, /import \{[^}]*\brank\b[^}]*\} from '\.\/(analysis\/)?night-model\.mjs'/, f)
+      assert.ok(!/function (features|score)\b/.test(s), `${f} 에 계산 사본이 있다`)
+    }
+    const dir = mkdtempSync(join(tmpdir(), 'gate-hb-bars-'))
+    try {
+      const put = (m, d, text) => writeFileSync(join(dir, `${m}-${d}.json`), text)
+      const r = '[["005930","삼성전자",1,1,1,1000,1,1,1,null,null,0]]'
+      for (const m of ['KOSPI', 'KOSDAQ']) { put(m, '20261224', r); put(m, '20261225', '[]'); put(m, '20261228', r) }
+      put('KOSPI', '20261229', r)
+      const b = NM.openBars(dir)
+      assert.deepEqual([b.days, b.half], [['20261224', '20261228', '20261229'], ['20261229']])
+      assert.deepEqual(NM.openBars(dir, '20261228').days, ['20261224', '20261228'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+    const H = new Map()
+    for (let e = 0; e < NM.LOOK + 5; e++) NM.push(H, e, [[0, ['005930', 'x', 1, 1, 1, 1000, 1, 1, 1, null, null, 0]]])
+    assert.equal(H.get('005930').b.size, NM.LOOK)
+    // 조회 대상 — 우선주·900원 미만·20일 평균 7억 미만은 묻지 않는다.
+    const U = new Map()
+    const put = (c, nm, close, val) => { for (let e = 0; e < 20; e++) NM.push(U, e, [[0, [c, nm, 1, 1, 1, close, 1, val, 1, null, null, 0]]]) }
+    put('005930', 'a', 1000, 7e8); put('005935', 'a우', 1000, 9e9); put('000010', 'b', 899, 9e9); put('000020', 'c', 1000, 6.9e8); put('000030', '엔에이치스팩1호', 1000, 9e9)
+    assert.deepEqual(NP.universe(U, 19), ['005930'])
+  })
+
+  await check('G-HB18 ★ GUI 타이머 — 거래일 15:05~15:09 하루 한 번 · 늦게 켠 날·휴장일 0 · 역할 env 를 심지 않는다', async () => {
+    const { decideNightPick } = await import('../gui/dist/main/nightPick.js')
+    const cal = await import('../engine/calendar.mjs')
+    const at = (iso, fired = null) => decideNightPick(cal, new Date(kst(iso)), fired)
+    assert.deepEqual([at('2026-12-29T15:04:59'), at('2026-12-29T15:05:00'), at('2026-12-29T15:09:59'), at('2026-12-29T15:10:00')], [false, true, true, false])
+    assert.equal(at('2026-12-29T15:06:00', '2026-12-29'), false)
+    assert.equal(at('2026-12-29T15:06:00', '2026-12-28'), true)
+    assert.equal(at('2026-12-27T15:06:00'), false)
+    assert.ok(readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'index.ts'), 'utf8').includes('await registerNightPick(roots)'))
+  })
+}
+
 console.log(`\n${passed}건 통과${process.exitCode ? ' — 실패 있음' : ''}`)

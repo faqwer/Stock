@@ -27,6 +27,19 @@ export const CASH_RESERVE_RATIO = 0.005
  */
 export const MARKET_SLIPPAGE_RATIO = 0.03
 
+/**
+ * 종목당 비중 상한(%) — 후보 AC (2026-09-13 · ⚠️ money). 기준자산 대비 **한 종목**의 예산 상한이다.
+ * 낮 계획은 `apply-plan`, 그 게이트를 지나지 않는 종가 매수(후보 HB)는 `nightClose.mjs` 가 이 값으로 거부한다.
+ *
+ * 20 인 이유: 출하된 모든 값(⑤ 8전략 8~12 · 국면 기본 8~15 · 코어 0)보다 엄격히 크고,
+ * `max_positions` 최댓값 5(UPTREND) × 20% = 정확히 100% 라 두 축이 모순되지 않으며,
+ * 전액 노출 시 최소 5종목 분산이 보장된다.
+ *
+ * ⛔ **초과를 clamp 하지 마라** — 거부만 한다. 사용자가 넣지 않은 값으로 매매가 나간다.
+ * 사본은 `gui/main/strategyFile.ts::MAX_POSITION_SIZE_PCT` 하나뿐이고 `G-AC2` 가 드리프트를 잰다.
+ */
+export const MAX_POSITION_SIZE_PCT = 20
+
 export const REASON = Object.freeze({
   STOP_LOSS: 'STOP_LOSS',
   TRAILING_STOP: 'TRAILING_STOP',
@@ -40,6 +53,10 @@ export const REASON = Object.freeze({
   // 후보 EI — 하락장 신고가 뒤 재눌림 전략의 15:00 판정 시장가 매도(20일선 이탈·보유 상한). 발동 메커니즘 축(AB — 손익 축 아님).
   //   ⛔ 다른 전략이 이 경로를 쓰게 하지 마라(2026-11-18 사용자 승인 · 이 전략 전용 1곳 · `evaluateEiAfternoonExit`).
   AFTERNOON_EXIT: 'AFTERNOON_EXIT',
+  // 후보 HB — 종가 매수(마감 단일가)와 다음 거래일 개장 전 시장가 매도. 두 사유 모두 `overnight-close` 전용이다(승인 범위는 HB 스펙 §6) ·
+  //   단일가 주문은 체결 확인 시계가 달라서(`nightClose.mjs::pendingClockMs`) 주문이 자기 사유를 싣고 다녀야 한다. 정규장으로 밀린 매도는 `EOD_LIQUIDATE` 다.
+  OVERNIGHT_ENTRY: 'OVERNIGHT_ENTRY',
+  OVERNIGHT_OPEN: 'OVERNIGHT_OPEN',
 })
 
 /**

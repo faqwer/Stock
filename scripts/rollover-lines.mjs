@@ -43,6 +43,7 @@ import { kstParts, nextTradingDay, previousTradingDay } from '../engine/calendar
 import { checkJudgment, isLeaderL1Position } from '../engine/leaderL1.mjs'
 import { eiBasisOk, eiSma20, isEiPosition, MAX_HOLD as EI_MAX_HOLD } from '../engine/secondPullback.mjs'
 import { isPanicPosition, MAX_HOLD as PANIC_MAX_HOLD } from '../engine/panicRebound.mjs'
+import { NIGHT_EOD_EXIT, OVERNIGHT_KEY } from '../engine/nightClose.mjs'
 import { cachePath } from '../engine/paths.mjs'
 import { notifyBlock } from '../engine/notify/telegram.mjs'
 import { bollinger, low10, sma } from '../engine/indicators.mjs'
@@ -338,12 +339,19 @@ function rollover(pos, strategyMap) {
   const changes = []
 
   // 종가가 손절선 이하면 익일 시초가 청산 예약 (불변식 2)
-  if (pos.stopLoss?.price && closingPrice <= pos.stopLoss.price) {
+  //   후보 HB R9 — 개장 **전** 매도 예약(`OPEN_AUCTION`)이 있으면 덮지 않는다. 덮으면 매도가 시가 단일가에서 09:00 뒤로 밀린다(더 늦다).
+  if (pos.stopLoss?.price && closingPrice <= pos.stopLoss.price && pos.eodExit?.scheduledAt !== NIGHT_EOD_EXIT.scheduledAt) {
     return {
       ...pos,
       eodExit: { reason: 'STOP_BELOW_CLOSE', scheduledAt: 'NEXT_OPEN' },
       rolloverChanges: ['종가 <= 손절선 → 익일 시초가 청산 예약'],
     }
+  }
+
+  // ★ 후보 HB 종가 매수 — 손절선·예약을 그대로 둔다(R9). 위치가 규칙의 일부다: `STOP_BELOW_CLOSE` 뒤(손절 우선) · 보유일 룰 **앞**
+  //   (STALE·라인 재배치·본전 상향이 닿지 않는다). 거래정지로 남은 종목도 예약을 지닌 채 넘어가 다음 거래일 개장 전에 다시 판다.
+  if (pos.strategy_key === OVERNIGHT_KEY) {
+    return { ...pos, rolloverChanges: ['종가 매수 — 다음 거래일 개장 전 매도 예약 · 손절선 유지'] }
   }
 
   // ★ DN-8 주도주 L1 — **고정 손절 · 라인 재배치 없음** (Q8 · Q5 · R6). 위치가 규칙의 일부다:

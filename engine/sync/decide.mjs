@@ -558,7 +558,9 @@ function withKisLastPrice(id, doc, kisLast, changes) {
  */
 function eodNotice(id, doc) {
   if (!doc.eodExit) return null
-  return `⚠️ ${id.split('|')[0]}: 다음 정규장 시가(첫 REGULAR tick) 전량 청산 예정(원격 eodExit · ${doc.eodExit.reason ?? doc.eodExit.type ?? '사유 없음'})`
+  // 후보 HB — 종가 매수분은 정규장이 아니라 개장 전 단일가에 팔린다. 파는 때를 틀리게 말하면 사람이 막을 시간을 잘못 잡는다.
+  const when = doc.eodExit.scheduledAt === 'OPEN_AUCTION' ? '다음 거래일 개장 전(시가 단일가)' : '다음 정규장 시가(첫 REGULAR tick)'
+  return `⚠️ ${id.split('|')[0]}: ${when} 전량 청산 예정(원격 eodExit · ${doc.eodExit.reason ?? doc.eodExit.type ?? '사유 없음'})`
 }
 
 /** 포지션 동일성 (R3-3). 같은 티커라도 진입일이 다르면 다른 포지션(청산 후 재진입)이다. */

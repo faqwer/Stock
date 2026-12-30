@@ -21,6 +21,9 @@ const REASON_KO = {
   CORE_REBALANCE: '🔁 월간 보유 재조정',
   // 후보 EI — 하락장 신고가 뒤 재눌림 전략 전용 15:00 판정 매도(하위 사유는 daemon.mjs::afternoonExitLabel).
   AFTERNOON_EXIT: '🔵 15시 판정 청산',
+  // 후보 HB — 종가 매수 전략 전용. 정규장으로 밀린 매도는 `daemon.mjs::eodExitLabel` 이 '시가 놓침' 으로 말한다.
+  OVERNIGHT_ENTRY: '종가 매수',
+  OVERNIGHT_OPEN: '🔵 다음 날 시가 매도',
 }
 
 // 국면 원코드 → 사람 말. 소유자는 여기 하나다(후보 BK — premarket.mjs 가 import · ⛔ 사본 금지).
@@ -111,7 +114,7 @@ export function buyMessage(p) {
  * 매수 **체결 확정** 알림 (후보 CX). `resolvePendingOrders` 의 `buyFillsToNotify` 1건 = 1통.
  * 체결 0주(미체결 취소)도 여기서 알린다 — 조용히 지우면 앞선 "매수 주문" 알림이 체결로 남고, 같은 계획의
  * 재주문이 중복 매수로 보인다. 제목은 "매수 미체결" 로 짧게 둔다(첫 줄 30자 · 긴 종목명 여유).
- * @param p { ticker, name, orderedQty, filledQty, price(체결평균 · 모르면 null), limitPrice, market, mode, dryRun, ts }
+ * @param p { ticker, name, orderedQty, filledQty, price(체결평균 · 모르면 null), limitPrice, market, overnight(종가 매수 · 다시 주문하지 않는다), mode, dryRun, ts }
  */
 export function buyFillMessage(p) {
   const tail = `${hhmmss(p.ts)} · ${modeTag(p.mode, p.dryRun)}`
@@ -124,7 +127,9 @@ export function buyFillMessage(p) {
         // DN-3 C-2 — 추가 매수(기보유 > 0)는 기존 보유가 그대로다(후보 CX 리뷰 권고 · BL 계약 승계).
         p.prevQty > 0
           ? `추가 매수분은 체결되지 않았습니다 — 기존 보유 ${n(p.prevQty)}주는 그대로입니다. 조건이 다시 맞으면 같은 계획으로 다시 주문합니다.`
-          : `보유에 넣지 않았습니다. 진입 조건이 다시 맞으면 같은 계획으로 다시 주문합니다.`,
+          : p.overnight
+            ? `보유에 넣지 않았습니다. 종가 매수는 하루 한 번이라 다시 주문하지 않습니다.`
+            : `보유에 넣지 않았습니다. 진입 조건이 다시 맞으면 같은 계획으로 다시 주문합니다.`,
         ``,
         tail,
       ].join('\n'),
@@ -363,8 +368,9 @@ export function unconfirmedTimeoutMessage(u) {
   const reasonKo = REASON_KO[u.reason] ?? u.reason ?? '매도'
   const lines = [
     `⚠️ 매도 주문 미확정 — ${u.name ?? ''}(${u.ticker})`,
-    `접수 여부를 모르지만 손절 감시를 재개합니다(조건이 여전히 참이면 새 주문이 나갑니다).`,
-    `→ HTS 에서 미체결 주문 유무를 확인하세요`,
+    ...(u.noResell
+      ? [`접수 여부를 모릅니다. 두 번 팔지 않으려고 오늘은 자동으로 다시 팔지 않습니다(손절 감시는 계속합니다).`, `→ HTS 에서 확인하고, 아직 갖고 있으면 직접 파세요`]
+      : [`접수 여부를 모르지만 손절 감시를 재개합니다(조건이 여전히 참이면 새 주문이 나갑니다).`, `→ HTS 에서 미체결 주문 유무를 확인하세요`]),
     ``,
     `주문  ${reasonKo} · ${priceLabel} × ${n(u.qty)}주`,
     `경과  ${elapsed} 미확정`,

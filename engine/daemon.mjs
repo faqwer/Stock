@@ -21,7 +21,28 @@ import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { acquireAccountLock } from './accountLock.mjs'
-import { DAEMON_END_HHMM, canOpenNewPosition, isListedHoliday, isTradingDay, kstParts, marketPhase, previousTradingDay } from './calendar.mjs'
+import { DAEMON_END_HHMM, canOpenNewPosition, isListedHoliday, isTradingDay, kstMinuteMs, kstParts, marketPhase, previousTradingDay, regularOpenMinutes } from './calendar.mjs'
+import {
+  affordableQty,
+  inNightBuyWindow,
+  isNightExit,
+  isOvernight,
+  isUnsettledNightBuy,
+  NIGHT_EOD_EXIT,
+  NIGHT_STOP_FILE,
+  nightActive,
+  nightBaseDue,
+  nightPlanFile,
+  nightPlanProblem,
+  nightSellSignal,
+  nightSellTargets,
+  orderDays,
+  OVERNIGHT_KEY,
+  planNightOrders,
+  soldToday,
+  startedBeforeAuction,
+  withoutUnsettledNightBuys,
+} from './nightClose.mjs'
 import { runningRolloverPid } from './daemonPid.mjs'
 import { guardRemoteDaemon, hostIdPath, readOrCreateHostId } from './hostGuard.mjs'
 import { CLOSED_SUSPECT_MIN_TICKERS, VOLUME_CHANGE_INTERVAL_MS, createSessionWatch } from './sessionWatch.mjs'
@@ -48,6 +69,7 @@ import {
   dailyLossVerdict,
   isStopLossArmed,
   isUnpricedSellFill,
+  REASON,
   openingBookOf,
   openingCarryKRW,
   upgradeOpeningBasis,
@@ -947,6 +969,8 @@ async function tick() {
       for (const u of r.unconfirmedExpired ?? []) {
         // 미확정 **매수** 제거는 원장 상한을 미지로 되돌린다. 격리는 원장 무접촉(BO §3.6 · G-E6h ⑤).
         if (u.side === 'buy' && u.outcome === 'REMOVED') forgetHeldQty(heldQtyByTicker, u.ticker)
+        // 후보 HB — 접수되지 않았다고 증명된 매도는 '오늘 판 것' 이 아니다. 정규장 청산이 다시 판다(장부 판정 `soldToday` 와 같은 기준).
+        if (u.side === 'sell' && u.reasonCode === 'NOT_ACCEPTED') nightSold.delete(`${kstDate()}|${u.ticker}`)
         try {
           notifySafe(unconfirmedTimeoutMessage({ ...u, mode: MODE, dryRun: DRY_RUN, ts: new Date() }))
         } catch (e) {
@@ -993,6 +1017,9 @@ async function tick() {
     }
     await cancelStalePendings(positionsData)
   }
+
+  // 1-1) 후보 HB — 어제 종가에 산 종목의 개장 전 매도. 위 정리(산 수량 확인) 뒤여야 한다(R8). 대상이 없으면 아무 일도 하지 않는다.
+  await nightExitPass(positionsData)
 
   // 2) 보유 종목 리스크 판정 (10s)
   await maybeHoldingPass(positionsData, phase, plan)
@@ -1217,6 +1244,20 @@ async function tick() {
     if (!budgetExceeded) lastWatchTick = Math.floor(Date.now() / 1000)
   }
 
+  // 3-1) 후보 HB — 종가 매수(15:20~15:28 · 하루 한 번). 위 `canOpenNewPosition` 창과 별도 판정이다 — ⛔ 그 함수를 넓히지 마라(낮 전략까지 15:15 뒤에 산다).
+  //   여기서 던져도 tick 은 산다 — 매수 판정의 결함이 하트비트를 멈추면 거짓 '데몬 단절' 경보가 난다.
+  try {
+    await nightEntryPass(positionsData, regime, () => ({
+      settings,
+      strategies,
+      baseEquityKRW,
+      startedAt: daemonStartedAt,
+      blocked: dailyLossTripped || entryFrozen || !(baseEquityKRW > 0) || shutdownRequested,
+    }))
+  } catch (e) {
+    logTriggerOnce(`night-entry|${e.message}`, `⚠️ 종가 매수 판정 오류: ${e.stack ?? e.message}`)
+  }
+
   // 4) Market Pulse 일중 곡선 (시간당 1회 · 후보 X 확장)
   await maybeMarketPulseIntraday(phase)
 }
@@ -1303,7 +1344,8 @@ export async function maybeHoldingPass(positionsData, phase, plan = null) {
     // eodExit(§6.4 불변식 2) — 손절·익절 판정보다 먼저. REGULAR에서만, PRE/POST_AUCTION은
     // 슬리피지 회피로 배제한다(§6.3과 일관). pendingOrder 가드는 위에서 이미 통과했으므로
     // 중복 방지가 보장된다.
-    if (phase === 'REGULAR' && p.eodExit) {
+    // 후보 HB — 종가 매수분의 예약은 체결될 때까지 지우지 않으므로, 산 날이거나 오늘 이미 매도를 냈으면 여기서 다시 팔지 않는다(손절 판정은 아래에서 그대로 돈다).
+    if (phase === 'REGULAR' && p.eodExit && !(isNightExit(p) && (p.entryDate === todayKst || nightSoldToday(p.ticker, todayKst)))) {
       const sig = evaluateEodExit(p)
       if (sig) {
         // 시장가 청산 — 주문 알림에 체결가·손익을 싣지 않으므로(후보 DA) 알림용 시세 조회도 하지 않는다.
@@ -1317,8 +1359,9 @@ export async function maybeHoldingPass(positionsData, phase, plan = null) {
         //   hasPendingOrder 가 막고, 체결이 확인되면 포지션째 사라진다.
         if (sent) {
           positionsData.positions = positionsData.positions.map((x) =>
-            x.ticker === p.ticker && x.pendingOrder?.status !== 'unconfirmed' ? removeEodExit(x) : x,
+            x.ticker === p.ticker && x.pendingOrder?.status !== 'unconfirmed' && !isNightExit(x) ? removeEodExit(x) : x,
           )
+          if (isNightExit(p)) nightSold.add(`${todayKst}|${p.ticker}`)
           changed = true
         }
         continue // 같은 tick에서 손절·익절 재평가 금지 (pending도 붙어 있다)
@@ -1763,6 +1806,7 @@ async function cancelStalePendings(positionsData) {
   for (const p of positionsData.positions) {
     const po = p.pendingOrder
     if (!po || po.market === true) continue
+    if (po.reason === REASON.OVERNIGHT_ENTRY) continue // 후보 HB R7 — 마감 단일가를 기다리는 주문이다. 닫는 것은 15:35 뒤의 체결 확인이 한다.
     // 취소할 잔량이 없다고 KIS 가 이미 말했다(ⓐ · BO R8) — 재취소도 3회 실패 경보도 없다.
     // 확정은 resolvePendingOrders 의 체결 요약이 즉시 점검으로 한다.
     if (po.noRemainingAt) continue
@@ -1831,6 +1875,209 @@ async function cancelStalePendings(positionsData) {
   if (changed) {
     positionsData.updatedAt = new Date().toISOString()
     savePositions(positionsData)
+  }
+}
+
+// ---------- 후보 HB — 종가 매수 · 다음 거래일 시가 매도 (판정은 `nightClose.mjs` · 여기는 파일·주문·저장) ----------
+
+let nightBuyDate = null // 오늘 매수를 시도했다(또는 안 사기로 했다) — 주문 **전에** 세운다. 같은 날 두 번째 파일·다음 tick 이 또 사지 않게.
+const nightSellTried = new Set() // `날짜|티커` — 개장 전 매도는 종목마다 하루 한 번이다. 거부돼도 다시 내지 않는다(정규장 청산이 받는다).
+const nightSold = new Set() // `날짜|티커` — 오늘 매도 주문이 접수됐거나 접수됐을 수 있다. 미접수가 증명되면 tick 의 정리 결과 처리가 지운다.
+
+/** 오늘 이 종목의 매도 주문을 이미 냈나. 다시 떠도 같도록 장부를 본다. 장부를 못 읽으면 막지 않는다(BN — 매도를 막지 않는다 · 걸린 주문 가드는 따로 있다). */
+function nightSoldToday(ticker, today) {
+  const key = `${today}|${ticker}`
+  if (nightSold.has(key)) return true
+  try {
+    const { rows } = readJSONLTolerant(TRADES_FILE)
+    if (!soldToday(rows, { dryRun: DRY_RUN, ticker, today })) return false
+  } catch (e) {
+    logTriggerOnce(`night-sold|${e.message}`, `⚠️ 오늘 매도 여부 확인 실패 — 매도를 막지 않는다: ${e.message}`)
+    return false
+  }
+  nightSold.add(key)
+  return true
+}
+
+/**
+ * 개장 전 매도(R8). 파는 때·대상은 `nightSellTargets` 가 정한다. ⛔ 여기서 `eodExit` 을 지우지 마라 — 거래정지로 안 팔리면 다음 거래일에
+ * 다시 팔아야 한다. 체결되면 포지션째 사라진다. ⛔ 다른 전략의 청산을 이 경로로 옮기지 마라.
+ */
+export async function nightExitPass(positionsData, waiting = !!lateBase) {
+  const today = kstDate()
+  const { sell, unknown } = nightSellTargets(positionsData.positions, { nowMs: Date.now(), today, waiting })
+  for (const p of unknown) {
+    const key = `${today}|${p.ticker}`
+    if (nightSellTried.has(`${key}|unknown`)) continue
+    nightSellTried.add(`${key}|unknown`)
+    log(`⚠️ [${p.ticker}] 어제 종가 매수의 체결 수량을 확인하지 못했다 — 개장 전 매도를 내지 않는다`)
+    notifySafe(
+      `⚠️ 시가 매도 보류 — ${p.name ?? p.ticker}(${p.ticker})\n` +
+        `어제 종가에 산 수량을 KIS 에서 확인하지 못해 팔지 않았습니다. 확인되면 바로 팝니다.\n` +
+        `→ HTS 에서 보유 수량을 확인하고 필요하면 직접 파세요`,
+    )
+  }
+  for (const p of sell) {
+    const key = `${today}|${p.ticker}`
+    if (nightSellTried.has(key) || nightSoldToday(p.ticker, today)) continue
+    nightSellTried.add(key)
+    if (await executeSellSignal(nightSellSignal(p), positionsData, { name: p.name, avgBuyPrice: p.avgPrice })) {
+      nightSold.add(key)
+      positionsData.updatedAt = new Date().toISOString()
+      savePositions(positionsData) // 종목마다 바로 저장한다 — 다음 주문 도중 꺼져도 이 매도의 pending 이 남는다
+    } else {
+      notifySafe(
+        `⚠️ 시가 매도 주문 실패 — ${p.name ?? p.ticker}(${p.ticker})\n` +
+          `개장 전 매도가 접수되지 않았습니다. 정규장이 열리면 바로 다시 팝니다(시가는 놓칩니다).`,
+      )
+    }
+  }
+}
+
+/** 오늘은 종가에 사지 않는다 — 까닭을 한 번만 남긴다. */
+function nightGiveUp(why, alert = true) {
+  nightBuyDate = kstDate()
+  log(`종가 매수 안 함 — ${why}`)
+  if (alert) notifySafe(`ℹ️ 오늘 종가 매수 안 함\n${why}\n보유 종목 감시와 매도는 그대로입니다.`)
+}
+
+/**
+ * 종가 매수(R4~R6). `context()` 는 지금의 데몬 상태 — 주문마다 다시 읽는다(루프 중에 손실 한도·동결이 걸릴 수 있다).
+ * 전략이 꺼져 있으면 파일을 하나도 열지 않는다.
+ */
+export async function nightEntryPass(positionsData, regime, context) {
+  const today = kstDate()
+  const c = context()
+  if (nightBuyDate === today || !inNightBuyWindow(Date.now()) || c.blocked || marketPhase() !== 'POST_AUCTION') return
+  const active = nightActive(regime, c.settings, c.strategies, today)
+  if (!active) return
+  if (existsSync(NIGHT_STOP_FILE)) return logTriggerOnce('night-stop', '종가 매수 안 함 — state/NIGHT_STOP 파일이 있다')
+  if (!startedBeforeAuction(c.startedAt, Date.now())) return nightGiveUp('데몬이 15:20 뒤에 켜졌습니다 — 이미 낸 주문이 있는지 확실하지 않습니다.')
+
+  let doc
+  try {
+    doc = readJSON(nightPlanFile(today))
+  } catch (e) {
+    return logTriggerOnce(`night-plan|${e.message}`, `⚠️ 종가 매수 계획을 읽지 못했다(다음 tick 재시도): ${e.message}`)
+  }
+  if (!doc) return // 아직 고르는 중이다
+  const bad = nightPlanProblem(doc, { today, mode: MODE, dryRun: DRY_RUN, nowMs: Date.now() })
+  if (bad) return nightGiveUp(`계획 파일을 쓸 수 없습니다 — ${bad}`)
+  if (!doc.marketUp) return nightGiveUp('시장이 낮 동안 오르지 않았다', false) // 고르는 쪽이 이미 알렸다
+
+  // 오늘 이미 냈는지는 장부가 답한다. ⛔ 깨진 줄이 하나라도 있으면 사지 않는다 — 그 줄이 오늘의 매수였을 수 있다(R4-6).
+  let ledger
+  try {
+    ledger = readJSONLTolerant(TRADES_FILE)
+  } catch (e) {
+    return nightGiveUp(`거래 기록을 읽지 못했습니다 (${e.code ?? e.name}).`)
+  }
+  if (ledger.bad.length > 0) return nightGiveUp('거래 기록에 깨진 줄이 있습니다.')
+  if (orderDays(ledger.rows, DRY_RUN, (r) => r.side === 'buy' && r.strategyKey === OVERNIGHT_KEY).some((d) => d === null || d === today)) {
+    return nightGiveUp('오늘 이미 종가 매수를 냈다', false)
+  }
+
+  const { orders, reason } = planNightOrders({
+    picks: doc.picks,
+    positions: positionsData.positions,
+    baseEquityKRW: c.baseEquityKRW,
+    active,
+    strategies: c.strategies,
+    lossTickers: lossExitTickersFrom(ledger.rows, [today]),
+  })
+  if (orders.length === 0) return nightGiveUp(`${reason}.`)
+  nightBuyDate = today
+  for (const o of orders) {
+    if (context().blocked || !inNightBuyWindow(Date.now())) return log(`종가 매수 중단 — ${o.rank}위 ${o.ticker} 부터 내지 않았다`)
+    await nightBuy(o, positionsData, regime, doc.generatedAt)
+  }
+}
+
+/** 종가 매수 1건 — 지정가는 마감 단일가에서 종가로 체결된다. 현금이 모자라면 아는 현금만큼 줄여 한 번만 다시 낸다(R5 ⑤). */
+async function nightBuy(o, positionsData, regime, seenAt) {
+  const strategyTag = `${regime.regime} · 종가 매수 ${o.rank}위`
+  const send = (qty) =>
+    executeSignal(
+      {
+        type: REASON.OVERNIGHT_ENTRY,
+        ticker: o.ticker,
+        side: 'buy',
+        qty,
+        market: false,
+        price: o.limit,
+        reason: REASON.OVERNIGHT_ENTRY,
+        strategyTag,
+        strategyKey: OVERNIGHT_KEY,
+        name: o.name,
+        refPrice: o.price,
+      },
+      { dryRun: DRY_RUN, baseQty: baseQtyOf(heldQtyByTicker, o.ticker, 'buy', positionsData.positions) },
+    )
+  try {
+    let r = await send(o.qty)
+    if (r.reason === 'INSUFFICIENT_CASH') {
+      const less = affordableQty(r.detail.orderableCash, o.limit)
+      if (less > 0 && less < o.qty) r = await send(less)
+    }
+    if (r.skipped) {
+      handleEntrySkip(o, r)
+      // 낮 매수는 60초 뒤 다시 보지만 이 매수는 하루 한 번이다 — 조회 실패로 못 산 것을 말해 둔다.
+      if (r.reason === 'CASH_CHECK_FAILED') notifySafe(`⚠️ 종가 매수 못 함 — ${o.name}(${o.ticker})\n주문가능현금을 확인하지 못했습니다.`)
+      return
+    }
+    cashCheckFailStreak = 0
+    const { pending, timedOut, detail } = r
+    const stopLoss = { price: o.stop, pct: Math.round((o.stop / o.limit - 1) * 10_000) / 100 }
+    const rationale = '종가에 사서 다음 거래일 시가에 판다 · 익절 없음'
+    positionsData.positions.push({
+      ticker: o.ticker,
+      name: o.name,
+      market: o.market,
+      capitalBucket: 'satellite',
+      qty: pending.qty,
+      avgPrice: o.limit, // 체결되면 실제 체결가로 바뀐다
+      entryDate: kstDate(),
+      holdingDays: 0,
+      strategyTag,
+      strategy_key: OVERNIGHT_KEY,
+      rationale,
+      stopLoss,
+      takeProfit: [],
+      lastPrice: o.price,
+      lastPriceAt: seenAt,
+      pendingOrder: pending,
+      // ⛔ 나중에 붙이지 마라 — 그 사이 꺼지면 팔 예정을 잊는다(R6).
+      eodExit: { ...NIGHT_EOD_EXIT },
+    })
+    positionsData.updatedAt = new Date().toISOString()
+    savePositions(positionsData)
+    markTrades()
+    if (timedOut) return log(`[${o.ticker}] 종가 매수 접수 여부 불명 (${pending.qty}주 @ ${o.limit}) — 미확정 pending 등록 — ${detail}`)
+    log(`[${o.ticker}] 종가 매수 주문 전송 (${o.rank}위 · ${pending.qty}주 @ ${o.limit})`)
+    notifySafe(
+      buyMessage({
+        ticker: o.ticker,
+        name: o.name,
+        price: o.limit,
+        qty: pending.qty,
+        strategyTag,
+        strategyName: strategyDisplayName(OVERNIGHT_KEY),
+        regime: regime.regime,
+        regimeConfidence: regime.confidence,
+        rationale,
+        stopLoss,
+        mode: MODE,
+        dryRun: DRY_RUN,
+        ts: new Date(),
+      }),
+    )
+  } catch (e) {
+    log(`[${o.ticker}] 종가 매수 주문 실패: ${e.message}`)
+    // 계좌 단위 거부면 다음 종목도 같은 답이다 — 낮 매수와 같은 래치를 쓴다(BP · 해제는 재기동).
+    if (isAccountOrderReject(e)) entryFrozen = true
+    notifySafe(
+      `🚫 종가 매수 주문 실패 — ${o.name}(${o.ticker})\n오늘은 이 종목을 다시 주문하지 않습니다.\nKIS 응답: ${e.msg1 ?? '-'}` + (e.msgCd ? `\n코드 ${e.msgCd}` : ''),
+    )
   }
 }
 
@@ -2246,6 +2493,17 @@ export async function establishBaseEquity(positionsData, plan, ledger) {
     return Number(saved.baseEquityKRW)
   }
 
+  // 후보 HB R8 — 어제 종가 매수가 아직 정리되지 않았으면 산 수량을 모른다. 그대로 확정하면 안 산 몫까지 자산으로 세어 분모가 부푼다.
+  //   첫 tick 이 정리한 뒤 지연 확정(BM)이 바로 잇고, 개장 3분 전까지 모르면 그 주문을 빼고 확정한다(`lateBaseEquityPass`). 실패가 아니므로 기동 경고(M1)를 내지 않는다(`night`).
+  //   그 시각 뒤에 켜졌으면 미루지 않고 여기서 같은 규칙으로 확정한다 — 미루면 첫 tick 의 매도가 먼저 나가 그날 한도가 꺼진다.
+  const night = positionsData.positions.some((p) => isUnsettledNightBuy(p, today))
+  if (night && !nightBaseDue(Date.now())) {
+    log('기준 자산 확정을 미룬다 — 어제 종가 매수의 체결 수량 확인이 먼저다')
+    lateBase = { attempts: 0, lastAttemptMs: 0, error: null, night }
+    return 0
+  }
+  if (night) positionsData = { ...positionsData, positions: withoutUnsettledNightBuys(positionsData.positions, today) }
+
   // plan.cashKRW는 apply-plan의 현금 검증을 통과한 날에만 KIS 실측값이다.
   // DOWNTREND(후보 0건)·--no-cash-check·계획 없음(이월 포지션만)에서는 추정치거나 아예 없어서,
   // 그대로 쓰면 분모가 통째로 빠진다 — 보유 2천만·현금 8천만이면 -5% 한도가 실제 -1%에서
@@ -2279,7 +2537,7 @@ export async function establishBaseEquity(positionsData, plan, ledger) {
       log(`기준 자산 확정 실패 — 주문가능현금 조회 오류: ${e.message}`)
       // 추측으로 메우지 않는다. 판정 비활성 + 신규 진입 동결 + 지연 확정(BM). 동기 재시도를
       // 하지 않는 이유: 기동 직후 첫 tick 의 손절 감시를 수십 초 늦춘다. 기동 조회도 1회로 친다.
-      lateBase = { attempts: 1, lastAttemptMs: Date.now(), error: e.message }
+      lateBase = { attempts: 1, lastAttemptMs: Date.now(), error: e.message, ...(night ? { night } : {}) }
       return 0
     }
   }
@@ -2377,6 +2635,8 @@ export function countTodayTradeRows(rows, today, dryRun) {
   let n = 0
   for (const r of rows) {
     if (!!r?.dryRun !== dryRun) continue
+    // 후보 HB — 단일가 주문의 **정리** 줄은 새 주문이 아니다(어제 주문을 오늘 아침에 닫은 줄). 오늘 낸 것이면 그 주문 줄이 따로 세어진다.
+    if (isOvernight(r) && (r.event === 'FILL_CONFIRMED' || r.event === 'ORDER_UNCONFIRMED_TIMEOUT')) continue
     const d = new Date(r?.ts)
     if (Number.isNaN(d.getTime())) continue
     if (kstParts(d).isoDate === today) n += 1
@@ -2385,7 +2645,7 @@ export function countTodayTradeRows(rows, today, dryRun) {
 }
 
 /**
- * BM R4 — 텔레그램·로그 문구(M1 기동 실패 · M2 지연 확정 · M3 포기). 로그와 알림이 같은 문장을 쓴다(로그는 `oneLine`).
+ * BM R4 — 텔레그램·로그 문구(M1 기동 실패 · M2 지연 확정 · M3 포기 · NIGHT 종가 매수 정리 때문에 미뤘는데 개장까지 미확정). 로그와 알림이 같은 문장을 쓴다(로그는 `oneLine`).
  * 후보 BK — 원 예외 문자열은 싣지 않는다(기동 실패 원문은 `establishBaseEquity` 의 로그가 갖는다) · M3 는 차단(🚫)이다.
  */
 export function baseEquityMessage(kind, d) {
@@ -2402,6 +2662,13 @@ export function baseEquityMessage(kind, d) {
       `일일 손실 한도 ${d.pct}% 활성 · 신규 진입 동결 해제`,
     ].join('\n')
   }
+  if (kind === 'NIGHT') {
+    return [
+      '⚠️ 기준 자산 미확정 — 신규 진입 동결',
+      '장이 열렸지만 어제 종가 매수의 정리나 주문가능현금 조회가 끝나지 않아 일일 손실 한도가 비활성입니다. 종목별 손절·익절은 계속 동작합니다.',
+      '확인되는 대로 확정하고 다시 알립니다.',
+    ].join('\n')
+  }
   return [
     `🚫 기준 자산 오늘 확정 불가 — ${d.reason}`,
     '종일 일일 손실 한도 비활성 · 종일 신규 진입 동결. 종목별 손절·익절은 계속 동작합니다.',
@@ -2413,12 +2680,19 @@ export function baseEquityMessage(kind, d) {
  * (관심 루프 예산·손절 패스를 건드리지 않는다). **어떤 예외도 던지지 않는다.**
  * 멱등: 성공·포기 모두 `lateBase = null` 로 끝나 같은 날 두 번째 전이·알림이 없다(각 ≤1건).
  * 시도 전에 attempts·lastAttemptMs 를 먼저 올린다 — 무엇이 던지든 다음 시도는 간격 뒤다.
+ *
+ * 후보 HB — 종가 매수의 산 수량 때문에 미룬 날(`night`)만 다르다: **개장 3분 전까지도 모르면 그 주문 수량을 뺀 보유로 확정한다**(개장 전 매도보다 먼저). 기다리기만 하면
+ * 계좌 전체의 일일 손실 한도가 하루 종일(그 주문이 풀릴 때까지 며칠이고) 꺼진다. 분모가 작아질 뿐이라 한도는 더 일찍 걸린다(미실현 손익도
+ * 미확정 매수를 뺀다 · BO R10). 다른 주문이 걸려 있으면 그대로 기다린다. 나중에 수량이 확인돼도 다시 정하지 않는다.
  */
 export async function lateBaseEquityPass(nowMs = Date.now(), phase = marketPhase()) {
   // 종료 요청 중이면 KIS 1콜로 종료를 늦추지 않는다.
   if (!lateBase || baseEquityKRW > 0 || shutdownRequested) return
+  let nightOpen = false
   try {
-    const positionsData = currentPositions() ?? { positions: [] }
+    nightOpen = lateBase.night === true && nowMs >= kstMinuteMs(regularOpenMinutes(new Date(nowMs)), new Date(nowMs))
+    let positionsData = currentPositions() ?? { positions: [] }
+    if (lateBase.night === true && nightBaseDue(nowMs)) positionsData = { ...positionsData, positions: withoutUnsettledNightBuys(positionsData.positions ?? [], kstDate()) }
     // BN R6 — 관대한 판독(깨진 줄 하나로 영구 WAIT 가 되지 않게). 손상 판정(R2)은 기동 1회의 소유라
     // 여기서 부르지 않는다 — R4 이후 mtime 이 오늘로 바뀌어 기동과 다른 판정을 낸다.
     const todayRows = countTodayTradeRows(readJSONLTolerant(TRADES_FILE).rows, kstDate(), DRY_RUN)
@@ -2467,6 +2741,14 @@ export async function lateBaseEquityPass(nowMs = Date.now(), phase = marketPhase
   } catch (e) {
     // 상태 파일 판독 실패 등 — tick 마다 부르므로 같은 사유는 1회만 적는다.
     logTriggerOnce(`late-base|${e.message}`, `⚠️  기준 자산 지연 확정 판정 오류(다음 tick 재평가): ${e.message}`)
+  } finally {
+    // 후보 HB — 개장했는데 아직이면 한 번 알린다. 이 갈래는 기동 경고(M1)를 내지 않았으므로 여기서 말하지 않으면 정규장이 끝날 때까지 조용하다.
+    if (nightOpen && lateBase && !lateBase.warned) {
+      lateBase.warned = true
+      const msg = baseEquityMessage('NIGHT')
+      log(oneLine(msg))
+      notifySafe(msg)
+    }
   }
 }
 
@@ -2637,6 +2919,8 @@ export function eodExitLabel(reason) {
   if (reason === 'L1_ROTATION_OUT') return '🔵 주도주 주간 교체 청산'
   // 후보 EI — 15:00 매도가 체결되지 않았거나 그날 판정을 못 해 장후 재배치가 넘긴 20일선 이탈(REASON 은 EOD_LIQUIDATE 그대로 · AB).
   if (reason === 'BELOW_SMA20') return '🔵 20일선 이탈 청산'
+  // 후보 HB — 개장 전에 못 판 종가 매수분을 정규장에서 판다(개장 전 매도는 이 라벨을 지나지 않는다).
+  if (reason === NIGHT_EOD_EXIT.reason) return '🟠 종가 매수분 매도 · 시가 놓침'
   return null // sellMessage가 REASON_KO['EOD_LIQUIDATE']로 폴백
 }
 
@@ -3064,6 +3348,8 @@ async function main() {
         ` (한도 ${maxDailyLossPct}%)`,
     )
     logOpeningCarry()
+  } else if (lateBase?.night) {
+    // 후보 HB — 실패가 아니라 순서다. 까닭은 establishBaseEquity 가 이미 로그로 남겼고 첫 바퀴 정리 뒤에 확정된다(알림 0).
   } else if (lateBase) {
     // 조회 **실패**다 — 진짜 0 분기의 사유 문구는 여기서 거짓이라 쓰지 않는다(BM R4 M1).
     // 원 오류는 기동 조회 실패 로그(establishBaseEquity)가 이미 남겼다 — 본문에는 싣지 않는다(후보 BK).

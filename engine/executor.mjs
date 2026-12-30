@@ -16,7 +16,8 @@
 
 import { buy, sell } from './kis/order.mjs'
 import { getBalance, getExecutions, getExecutionSummary, getOrderableCash, MAX_CCLD_PAGES } from './kis/balance.mjs'
-import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO } from './risk.mjs'
+import { isNightExit, isOvernight, nightSettleDue, pendingClockMs } from './nightClose.mjs'
+import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO, REASON } from './risk.mjs'
 import { appendJSONL, readJSONLTolerant, statePath } from './state.mjs'
 
 /**
@@ -479,7 +480,7 @@ function effCount(po, now) {
 
 /** 대체 점검 시각 도래 여부 (R4). */
 function fallbackDue(po, now) {
-  if (!(now - Date.parse(po.submittedAt) >= FALLBACK_FIRST_MS)) return false
+  if (!(now - pendingClockMs(po) >= FALLBACK_FIRST_MS)) return false // 단일가 주문은 그 단일가부터 잰다(HB)
   const n = effCount(po, now)
   if (n >= FALLBACK_MAX_CHECKS) return false
   const last = Date.parse(po.checkedAt)
@@ -723,6 +724,28 @@ export async function resolvePendingOrders(
     return { reason: c2.reason, H }
   }
 
+  /**
+   * 후보 HB R7 — 종가 매수의 상세 행이 주문보다 적은 체결을 말할 때(15:35 뒤) 그 수량으로 닫는다. 단일가는 끝났고 당일 주문이라 남은 수량은
+   * 더 체결되지 않는데, KIS 가 취소 표시를 주지 않으면 안 산 수량이 밤을 넘겨 아침 매도를 막는다(F10).
+   * ⛔ 잔고 대조를 빼지 마라 — 행의 빈 칸은 0 으로 읽히고(`balance.mjs::num`), 0주로 닫으면 실보유가 기록에서 사라져 감시 밖이 된다.
+   *   잔고가 안 맞거나 못 보면 닫지 않고 다음 바퀴(30초 뒤) · 끝내 못 닫으면 다음 거래일 첫 정리의 대체 확정으로 넘어간다.
+   */
+  const settleNight = async (p, fill) => {
+    const { qty, baseQty } = p.pendingOrder
+    const got = fill.filledQty
+    if (fill.canceled || !Number.isInteger(got) || got < 0 || got >= qty) return fill
+    if (Number.isInteger(baseQty)) {
+      const bal = await balanceOnce()
+      if (!bal) return fill
+      const H = bal.get(String(p.ticker))?.qty ?? 0
+      if (H - baseQty !== got) {
+        fallbackLog.push({ ticker: p.ticker, msg: `종가 매수 체결 ${got}/${qty}주인데 잔고 증가는 ${H - baseQty}주 — 아직 닫지 않는다` })
+        return fill
+      }
+    } else if (got === 0) return fill // 기동 잔고를 모르면 0주를 증명할 수 없다
+    return { ...fill, canceled: true }
+  }
+
   const isolationDetail = (p, r, ageMs) => ({
     ticker: p.ticker,
     name: p.name,
@@ -762,7 +785,7 @@ export async function resolvePendingOrders(
     // ── 2단계: 매칭 못 한 미확정 — orderId 가 없어 상세 행으로는 못 간다.
     if (p.pendingOrder.status === 'unconfirmed') {
       const po = p.pendingOrder
-      const ageSec = Math.max(0, (now - Date.parse(po.unconfirmedSince)) / 1000)
+      const ageSec = Math.max(0, (now - pendingClockMs(po, po.unconfirmedSince)) / 1000)
       if (!(ageSec > maxUnconfirmedSec)) {
         // 상한 미도달 — 계속 미확정. 다음 사이클에 다시 매칭 시도.
         stillPending.push(p.ticker)
@@ -820,6 +843,9 @@ export async function resolvePendingOrders(
             outcome,
             reasonCode: r.notAccepted ? 'NOT_ACCEPTED' : (r.reason ?? null),
             ...(outcome === 'REVERTED' ? { prevQty } : {}),
+            // 후보 HB — 오늘 냈다가 증명 없이 풀린 종가 매수분의 청산은 오늘 다시 내지 않는다(두 번 팔 수 있다). 알림이 '새 주문이 나갑니다' 라고 말하지 않게 한다.
+            //   전날 낸 것이면 오늘 다시 판다 — 그때 '직접 파세요' 라고 하면 사람과 겹쳐 판다.
+            ...(isNightExit(p) && !r.notAccepted && kstYmd(po.submittedAt) === kstYmd(new Date(now).toISOString()) && (po.reason === REASON.OVERNIGHT_OPEN || po.reason === REASON.EOD_LIQUIDATE) ? { noResell: true } : {}),
           }
           appendJSONL(statePath('trades.jsonl'), {
             ts: new Date().toISOString(),
@@ -832,6 +858,7 @@ export async function resolvePendingOrders(
             reason: po.reason,
             unconfirmedSec: Math.round(ageSec),
             outcome,
+            reasonCode: detail.reasonCode, // 미접수 증명인지 — 다시 떠도 같은 판정을 하려면 장부에 있어야 한다(HB R8)
             dryRun,
           })
           unconfirmedExpired.push(detail)
@@ -856,6 +883,7 @@ export async function resolvePendingOrders(
       // ── 3단계: 일반 경로 (orderId 있음). 미확정에서 매칭된 것도 여기서 확정된다.
       fill = fillOf(p)
       const po = p.pendingOrder
+      if (!dryRun && nightSettleDue(po, now) && hasRow(po.orderId)) fill = await settleNight(p, fill)
       // R3 — 상세 행도 취소 행도 없는 주문번호 pending 만 대체 확정 대상이다(행이 있으면 기존 경로).
       if (!dryRun && po.orderId && !hasRow(po.orderId) && fallbackDue(po, now)) {
         checked.push(p.ticker)
@@ -865,7 +893,7 @@ export async function resolvePendingOrders(
           confirmedBy = r.by
         } else {
           // R6 — 격리. ⛔ pendingOrder 제거·수량/평단 변경·FILL_CONFIRMED 전부 없음.
-          const ageMs = now - Date.parse(po.submittedAt)
+          const ageMs = now - pendingClockMs(po)
           // BU R6 — 우리 취소가 수락됐고 정착 대기 중인 체결 0 관측은 보류한다. 옛 체결조회 TR(8001R)이 이 모의
           // 계좌에 output1 을 주지 않아(GK 실측 · 원인 가설) 미체결 취소마다 거짓 "손절 감시 꺼짐" 이 나갔다.
           // GK 로 신 TR(0081R)에 이관해 행이 오면 R3 불성립이라 드물게만 닿는다 — 행이 늦는 날의 안전망으로 유지.
@@ -902,6 +930,8 @@ export async function resolvePendingOrders(
       realizedPnl,
       capitalBucket: p.capitalBucket ?? null, // EF R4-5 — 재기동 시 단기 몫 실현손익 재생(부재·null = 단기 몫)
       ...(confirmedBy ? { confirmedBy } : {}), // 상세 행 없이 확정된 경로(BO §4)
+      // HB — 전날 단일가 주문의 정리를 '오늘 낸 주문' 으로 세지 않게 사유를 남긴다(daemon `countTodayTradeRows`). 다른 주문의 줄은 그대로다.
+      ...(isOvernight(p.pendingOrder) ? { reason: p.pendingOrder.reason } : {}),
       ...(p.pendingOrder.orderId ? {} : { submittedAt: p.pendingOrder.submittedAt }), // 주문번호 없는 확정의 식별자 — bookedFills 가 쓴다(GV R6)
       dryRun, // 드라이런 체결이 실거래 집계에 섞이지 않게 하는 표식
     })
@@ -949,6 +979,7 @@ export async function resolvePendingOrders(
         price: appliedQty > 0 && Number(fill.avgFillPrice) > 0 ? Number(fill.avgFillPrice) : null,
         limitPrice: p.pendingOrder.price ?? null,
         market: p.pendingOrder.market === true,
+        ...(p.pendingOrder.reason === REASON.OVERNIGHT_ENTRY ? { overnight: true } : {}), // 0주일 때 '다시 주문합니다' 라고 말하지 않게(HB)
       })
     }
     if (position) next.push(position)

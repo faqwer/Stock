@@ -86,6 +86,16 @@ export function lateOpenMinutes(date = new Date()) {
   return LATE_OPEN_MINUTES.get(kstParts(date).isoDate) ?? 0
 }
 
+/** 그날(KST) 정규장 개장 시각 — 자정부터의 분(지연 개장 반영 · 후보 HB). */
+export function regularOpenMinutes(date = new Date()) {
+  return 9 * 60 + lateOpenMinutes(date)
+}
+
+/** `date` 의 KST 날짜에서 자정부터 `minutes` 분이 지난 순간의 epoch ms — 초 단위로 비교해야 하는 창이 쓴다(후보 HB). */
+export function kstMinuteMs(minutes, date = new Date()) {
+  return Date.parse(`${kstParts(date).isoDate}T00:00:00+09:00`) + minutes * 60_000
+}
+
 /** 표 사본(게이트 `G-GN2` 의 불변식 검사용 · 소비자 판정에 쓰지 마라 — 판정은 `lateOpenMinutes`). */
 export function lateOpenEntries() {
   return [...LATE_OPEN_MINUTES.entries()]

@@ -22,7 +22,7 @@ import { readFileSync, writeSync } from 'node:fs'
 
 import { kstParts } from '../engine/calendar.mjs'
 import { cachePath } from '../engine/paths.mjs'
-import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO, priceIsSane } from '../engine/risk.mjs'
+import { CASH_RESERVE_RATIO, MARKET_SLIPPAGE_RATIO, MAX_POSITION_SIZE_PCT, priceIsSane } from '../engine/risk.mjs'
 import { DOWNTREND_ELIGIBLE_KEYS, DOWNTREND_EXPOSURE_PCT, DOWNTREND_MAX_POSITIONS, loadStrategies, statePath, writeJSON } from '../engine/state.mjs'
 // 게이트 함수는 build-plan.mjs에서 그대로 import한다(§7.5 불변식 3). 복제하면 test-gate가
 // 잠근 정의와 갈라진다.
@@ -34,6 +34,7 @@ import { getFundamentals } from './financial-snapshot.mjs'
 import { checkJudgment, LEADER_L1_KEY, leaderBudgetViolation, leaderCandidateViolations, leaderRefViolation } from '../engine/leaderL1.mjs'
 import { checkEiSignal, EI_KEY, eiCandidateViolations, eiRefViolation } from '../engine/secondPullback.mjs'
 import { checkPanicSignal, PANIC_KEY, panicCandidateViolations, panicRefViolation } from '../engine/panicRebound.mjs'
+import { OVERNIGHT_KEY } from '../engine/nightClose.mjs'
 
 const args = process.argv.slice(2)
 const skipPriceCheck = args.includes('--no-price-check')
@@ -179,6 +180,9 @@ for (let i = 0; i < (plan.candidates?.length ?? 0); i++) {
   //    사용자가 원인을 절반만 보게 된다.
   if (typeof c.strategyKey !== 'string' || c.strategyKey.length === 0) {
     push(at('strategyKey'), `문자열 필수 (strategies FK): ${c.strategyKey}`)
+  } else if (c.strategyKey === OVERNIGHT_KEY) {
+    // 후보 HB — 종가 매수는 데몬이 15:20 에 직접 산다. 낮 계획에 실리면 낮에 사서 익절도 없이 밤을 넘긴다.
+    push(at('strategyKey'), `낮 계획에 넣을 수 없는 전략: ${c.strategyKey}`)
   } else if (strategies) {
     const st = strategies[c.strategyKey]
     if (!st) push(at('strategyKey'), `strategies 에 없음: ${c.strategyKey}`)
@@ -371,17 +375,7 @@ section = 'PLAN_CAPITAL'
 /** ± 1원 — 예산은 원 단위 정수이고 백분율 나눗셈에 floor 가 있어 1원 이내 오차가 자연스럽다. */
 const KRW_TOL = 1
 
-/**
- * 종목당 비중 상한(%) — 후보 AC (2026-09-13 · ⚠️ money). 기준자산 대비 **한 종목**의 예산 상한이다.
- *
- * 20 인 이유: 출하된 모든 값(⑤ 8전략 8~12 · 국면 기본 8~15 · 코어 0)보다 엄격히 크고,
- * `max_positions` 최댓값 5(UPTREND) × 20% = 정확히 100% 라 두 축이 모순되지 않으며,
- * 전액 노출 시 최소 5종목 분산이 보장된다.
- *
- * ⛔ **초과를 clamp 하지 마라** — 거부만 한다. 사용자가 넣지 않은 값으로 매매가 나간다.
- * 사본은 `gui/main/strategyFile.ts::MAX_POSITION_SIZE_PCT` 하나뿐이고 `G-AC2` 가 드리프트를 잰다.
- */
-const MAX_POSITION_SIZE_PCT = 20
+// 종목당 비중 상한 `MAX_POSITION_SIZE_PCT`(후보 AC)의 값과 이유는 `engine/risk.mjs` 가 소유한다. ⛔ 초과를 clamp 하지 마라 — 거부만 한다.
 
 /**
  * §4.3-D 화이트리스트. **새 code 를 추가할 때는 스펙 개정을 거친다**(§11-D-4).

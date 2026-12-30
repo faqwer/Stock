@@ -249,6 +249,24 @@ export const STRATEGIES = {
     allowed_regimes: ['DOWNTREND'],
     active: false,
   },
+  // 후보 HB 종가에 사서 다음 날 시가에 판다(2026-12-30 사용자 판정 — 만들고 꺼 둔다). **`active: false` · 어느 매핑에도 없다** — 켜는 것은 2027년 6월
+  // 재확인 뒤 사용자 몫이다(⛔ `DEFAULT_STRATEGY_KEYS` 에 넣지 마라). 데몬이 읽는 값은 정원·비중·`allow_new_entry`·일일 손실뿐이다 — 손절 −10% 는
+  // `engine/nightClose.mjs` 가 지정가에서 만들고, 익절·트레일링은 DB CHECK·GUI 검증을 통과하는 **자리표시**다(L1 과 같은 값 · 쓰지 않는다).
+  // 일일 손실 −5 는 환경 기본값과 같다 — 활성 전략 중 가장 엄격한 값이 계좌 한도가 되므로 낮 한도를 바꾸지 않으려는 것이다.
+  'overnight-close': {
+    strategy_key: 'overnight-close',
+    display_name: '종가 매수 다음 날 시가 매도',
+    max_positions: 2,
+    position_size_pct: 10,
+    stop_loss_pct: -10,
+    take_profit_1_pct: 0.01,
+    take_profit_2_pct: 0.02,
+    trailing_stop_pct: 0.01,
+    max_daily_loss_pct: -5.0,
+    allow_new_entry: true,
+    allowed_regimes: ['UPTREND', 'SIDEWAYS', 'CORRECTION'],
+    active: false,
+  },
   // 후보 FT-E 하락장 투매일 반등(2026-12-14 사용자 승인 · 운영 규칙 3 허용 목록 3번째). 손절·익절·트레일링 %는 EI 와 같은 이유로
   // **판정에 쓰이지 않는 자리표시**다 — 손절 원천은 `engine/panicRebound.mjs::STOP_RATIO_PCT` 1벌(⛔ −7 을 여기 적어 원천을 둘로 만들지 마라)
   // · 데몬은 embedded 값만 본다. −2 = 하락장 일일 손실 바닥 · 정원 2 = 하락장 합계 상한과 같다 · **`active: false`**(GUI 하락장 매핑 저장이 켠다 · CN-4).
