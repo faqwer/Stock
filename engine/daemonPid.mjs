@@ -10,8 +10,9 @@
  * 대가가 하루치 손절 감시이기 때문이다.
  */
 
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { statePath } from './paths.mjs'
 
@@ -49,6 +50,55 @@ export function isPidAlive(pid) {
   }
 }
 
+// 후보 GX — 남은 락의 번호를 다른 프로그램이 다시 쓰는 경우. GUI 사본(`gui/main/daemonControl.ts`)과 같은 값이다(G-GX5).
+const START_MARGIN_MS = 60 * 1000 // 시계 보정 여유
+const START_QUERY_TIMEOUT_MS = 5 * 1000
+const START_FALSE_TTL_MS = 10 * 60 * 1000
+const START_NULL_TTL_MS = 60 * 1000
+const HEARTBEAT_TRUST_MS = 5 * 60 * 1000
+
+/**
+ * 프로세스 시작 시각(epoch ms). 모르면 null.
+ * ⛔ 날짜 문자열로 받지 마라 — 시간대를 잘못 읽으면 산 데몬이 9시간 늦게 시작한 것이 된다.
+ */
+function queryStartMs(pid, spawn) {
+  if (process.platform !== 'win32' || !process.env.SystemRoot) return null
+  const r = spawn(
+    join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-Command', `([DateTimeOffset](Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CreationDate).ToUnixTimeMilliseconds()`],
+    { encoding: 'utf8', timeout: START_QUERY_TIMEOUT_MS, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] },
+  )
+  const out = String(r.stdout ?? '').trim()
+  return r.status === 0 && /^\d{13}$/.test(out) ? Number(out) : null
+}
+
+const startedAfterMemo = new Map()
+
+/**
+ * 그 번호의 프로세스가 `sinceMs`(락을 쓴 시각)보다 **나중에** 시작했는가 — true / false / null(모름).
+ *
+ * 데몬은 시작한 **뒤에** 락을 쓴다. 그러므로 `true` 면 락의 주인이 아니다.
+ * ⛔ `null` 을 "주인 아님" 으로 쓰지 마라 — 산 데몬을 죽었다고 보면 데몬이 둘 뜬다(주문 두 번).
+ *
+ * @param spawn·now 시험 주입용.
+ */
+export function startedAfter(pid, sinceMs, { spawn = spawnSync, now = Date.now() } = {}) {
+  // 1e12(2001년)보다 이른 기준 시각은 손상으로 본다 — 0 을 믿으면 모든 프로세스가 "나중에 시작" 이 된다.
+  if (!Number.isInteger(pid) || pid <= 0 || !Number.isFinite(sinceMs) || sinceMs < 1e12) return null
+  const key = `${pid}:${sinceMs}`
+  const hit = startedAfterMemo.get(key)
+  if (hit && (hit.value === true || Math.abs(now - hit.at) < (hit.value === false ? START_FALSE_TTL_MS : START_NULL_TTL_MS))) return hit.value
+  const startMs = queryStartMs(pid, spawn)
+  const value = startMs === null || startMs > now + START_MARGIN_MS ? null : startMs > sinceMs + START_MARGIN_MS
+  startedAfterMemo.set(key, { value, at: now })
+  return value
+}
+
+/** 낡은 락을 넘겨받은 뒤의 정착 대기(동기). 같은 락을 함께 넘겨받던 상대의 쓰기가 끝날 시간이다. */
+export function waitLockSettle() {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000)
+}
+
 /** 재배치가 자기 존재를 알리는 락 파일. 쓰는 쪽과 읽는 쪽이 같은 상수를 본다. */
 const ROLLOVER_PID_FILE = 'rollover.pid'
 
@@ -61,8 +111,46 @@ const ROLLOVER_LOCK_MAX_AGE_MS = 10 * 60 * 1000
  * 장후 스크립트가 이걸 보고 자기 일을 미루거나 거부한다 — KIS rate limiter 가 **프로세스
  * 단위**라 겹치면 손절 감시 시세가 `EGW00201` 로 밀리고, `positions.json` 을 쓰는 쪽은
  * 데몬의 read-modify-write 와 충돌한다.
+ *
+ * 번호가 살아 있어도 락보다 나중에 시작한 프로세스면 데몬이 아니다 (`GX`). ⛔ 하트비트가 낡았다는
+ * 이유로 0 을 돌려주지 마라 — 하트비트는 "살아 있음" 쪽으로만 쓴다(조회 생략용).
+ *
+ * @param strict 파일이 있는데 읽지 못하면 던진다(데몬 기동용). 기본은 지금처럼 0.
+ * @param after 시험 주입용.
  */
-export const runningDaemonPid = () => livePid('daemon.pid')
+export function runningDaemonPid({ strict = false, after = startedAfter } = {}) {
+  let seen = readDaemonPidFile(strict)
+  for (let i = 0; i < 3; i++) {
+    if (!isPidAlive(seen.pid)) return 0
+    if (heartbeatFresh(seen.pid) || after(seen.pid, seen.mtimeMs) !== true) return seen.pid
+    // 조회하는 동안 새 데몬이 락을 다시 썼을 수 있다 — 판정한 그 파일일 때만 "데몬 아님" 이다.
+    const again = readDaemonPidFile(strict)
+    if (again.pid === seen.pid && again.mtimeMs === seen.mtimeMs) return 0
+    seen = again
+  }
+  return isPidAlive(seen.pid) ? seen.pid : 0
+}
+
+/** ⛔ 기준은 수정 시각이다 — 덮어쓴 파일의 생성 시각은 옛 값으로 남아 산 데몬이 "아님" 이 된다. */
+function readDaemonPidFile(strict) {
+  const file = statePath('daemon.pid')
+  try {
+    return { pid: Number(readFileSync(file, 'utf8').trim()), mtimeMs: statSync(file).mtimeMs }
+  } catch (e) {
+    if (strict && e?.code !== 'ENOENT') throw e
+    return { pid: 0, mtimeMs: 0 }
+  }
+}
+
+/** 하트비트가 그 번호의 것이고 마지막 tick 이 5분 이내인가. */
+function heartbeatFresh(pid) {
+  try {
+    const hb = JSON.parse(readFileSync(statePath('daemon-status.json'), 'utf8'))
+    return hb?.pid === pid && Math.abs(Date.now() - Date.parse(hb.lastTickAt)) <= HEARTBEAT_TRUST_MS
+  } catch {
+    return false
+  }
+}
 
 /**
  * 익일 라인 재배치(`scripts/rollover-lines.mjs`)가 돌고 있으면 그 pid (없으면 0).

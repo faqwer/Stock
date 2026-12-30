@@ -34,7 +34,7 @@
 
 import { unlinkSync } from 'node:fs'
 
-import { acquireRolloverLock, livePid, runningBuildPlanPid, runningRolloverPid } from '../engine/daemonPid.mjs'
+import { acquireRolloverLock, runningBuildPlanPid, runningDaemonPid, runningRolloverPid } from '../engine/daemonPid.mjs'
 import { getBalance } from '../engine/kis/balance.mjs'
 import { pushSettings } from '../engine/mirror/index.mjs'
 import { positionRows, regimeRow, settingsRow, staleTickerFilter, strategyRows } from '../engine/mirror/map.mjs'
@@ -135,7 +135,7 @@ if (!cfg) {
 // 재배치 락(R3-9)이 자기 자신으로 보이므로 자기 pid 는 빼고 본다.
 const busyList = () =>
   [
-    ['데몬', livePid('daemon.pid')],
+    ['데몬', runningDaemonPid()],
     ['재배치', runningRolloverPid()],
     ['편성', runningBuildPlanPid()],
   ].filter(([, pid]) => pid > 0 && pid !== process.pid)

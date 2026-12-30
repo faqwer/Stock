@@ -17,8 +17,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, statSync, writeSync } from 'node:fs'
-import { uptime } from 'node:os'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { acquireAccountLock } from '../../engine/accountLock.mjs'
@@ -228,9 +227,7 @@ function start() {
   kis = kisConfig()
   trading = tradingConfig()
   if (!kis.isVts || trading.mode !== 'paper') throw new Error('모의 계좌 설정이 아닙니다 — 이 프로그램은 모의 주소와 TRADING_MODE=paper 에서만 돕니다')
-  // 재부팅 전에 남은 daemon.pid 는 세지 않는다 — 윈도우가 그 번호를 다른 프로그램에 다시 줬을 수 있다(accountLock 의 isStale 과 같은 규칙)
-  const daemon = runningDaemonPid()
-  const pid = (daemon && statSync(statePath('daemon.pid')).mtimeMs > Date.now() - uptime() * 1000 ? daemon : 0) || runningRolloverPid() || runningBuildPlanPid()
+  const pid = runningDaemonPid() || runningRolloverPid() || runningBuildPlanPid()
   if (pid) throw new Error(`이 PC 에서 매매 프로그램이 돌고 있습니다(pid ${pid} · ${statePath('*.pid')}) — 끝난 뒤에 실행하세요`)
   const lock = acquireAccountLock({ cano: trading.cano, mode: trading.mode, root: DATA_ROOT, log: say }) // 같은 계좌의 데몬·이 프로그램의 중복 실행이면 던진다
   if (!lock.path) throw new Error('계좌 잠금을 잡지 못해 시작하지 않습니다')

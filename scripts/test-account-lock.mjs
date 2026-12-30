@@ -213,6 +213,20 @@ ok(
   '★ 부팅보다 먼저 시작된 홀더는 stale이다 — pid가 살아 있어도(재사용) 기동을 막지 않는다',
 )
 
+// 위는 Windows 에서 시작 시각 조회로 통과한다. 조회가 안 되는 PC 에 남는 부팅 시각 판정은 따로 잰다(`GX`).
+const d9b = dir()
+writeFileSync(
+  accountLockPath('12345678', 'paper', d9b),
+  `${JSON.stringify({ pid: process.pid, mode: 'paper', startedAt: beforeBoot })}\n`,
+)
+let byBootTime = null
+try {
+  byBootTime = acquireAccountLock({ cano: '12345678', mode: 'paper', pid: process.pid + 1, dir: d9b, after: () => null })
+} catch {
+  /* 아래에서 잡힌다 */
+}
+ok(byBootTime !== null, '★ 시작 시각을 조회할 수 없으면 부팅 시각으로 판정한다')
+
 // 반대 방향: 부팅 이후에 시작된 살아 있는 홀더는 그대로 막아야 한다. 위 판정이 잠금을
 // 통째로 무력화하지 않았는지 확인한다.
 const d10 = dir()

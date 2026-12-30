@@ -21,8 +21,8 @@
  * ★ **단, "재부팅하면 사라진다"에 기대지 않는다.** Windows의 `%LOCALAPPDATA%\Temp`는 부팅
  *   시 비워지지 않는다 — 강제 종료·정전으로 남은 잠금이 재부팅 뒤에도 살아 있고, 그 pid를
  *   무관한 프로세스가 재사용하면 `isAlive`가 참이 되어 **장중에 데몬이 기동을 거부한다.**
- *   그래서 아래 `isStale()`이 부팅 시각을 함께 본다: 홀더가 부팅보다 먼저 시작됐다면 그
- *   프로세스는 이미 없다.
+ *   그래서 아래 `isStale()`이 그 pid 의 시작 시각을 본다: 잠금보다 나중에 시작한 프로세스는
+ *   홀더가 아니다. 부팅 시각은 조회가 안 될 때만 쓴다 — 빠른 시작은 부팅 시각을 되돌리지 않는다(`GX`).
  *
  * **파일명은 계좌번호를 해시한다.** `/tmp`는 다중 사용자 시스템에서 공유 디렉터리이고,
  * 계좌번호는 스냅샷 정책이 명시적으로 제외하는 민감정보다(ARCHITECTURE §11). 파일명에
@@ -46,6 +46,8 @@ import { createHash } from 'node:crypto'
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir, uptime } from 'node:os'
 import { join } from 'node:path'
+
+import { startedAfter, waitLockSettle } from './daemonPid.mjs'
 
 /** 계좌번호를 로그에 남길 때의 형태. 뒤 4자리만 남긴다(`scrub`의 `\d{8,}` 규칙과 같은 방향). */
 export function maskAccount(cano) {
@@ -98,15 +100,19 @@ function readHolder(path) {
  *
  * `isAlive`만으로는 부족하다. tmpdir이 부팅 시 비워지지 않는 환경(Windows)에서 잠금이
  * 재부팅을 넘어 살아남고, **그 pid를 무관한 프로세스가 재사용하면 영원히 "실행 중"이 된다.**
- * 그래서 부팅 시각을 함께 본다 — 홀더의 시작 시각이 부팅보다 이르면 그 프로세스는 없다.
+ * 그래서 지금 그 pid 를 쓰는 프로세스가 잠금보다 나중에 시작했는지 본다(`startedAfter` · `GX`).
+ * **답이 있으면 그것을 따르고**, 모를 때(null)만 부팅 시각으로 본다 — 시계가 앞으로 보정되면 부팅
+ * 시각 판정은 산 데몬을 죽었다고 할 수 있다.
  *
  * `startedAt`이 없거나 깨졌으면 이 판정을 쓰지 않는다(구버전 잠금 파일). 그때는 `isAlive`
  * 하나로 돌아가며, **살아 있다고 보는 쪽이 안전한 방향**이다.
  */
-function isStale(holder) {
+function isStale(holder, after) {
   if (!isAlive(holder.pid)) return true
   const startedAt = Date.parse(holder.startedAt ?? '')
   if (!Number.isFinite(startedAt)) return false
+  const later = after(holder.pid, startedAt)
+  if (later !== null) return later
   const bootedAt = Date.now() - uptime() * 1000
   return startedAt < bootedAt
 }
@@ -116,6 +122,8 @@ function isStale(holder) {
  *
  * @param root 홀더의 데이터 루트. 거부 메시지에 실린다 — 이 잠금이 존재하는 이유가 "루트가
  *             다른 두 데몬"이므로, pid만 주면 사용자가 어느 쪽인지 모른 채 찾아다닌다.
+ * @param log 넘겨받을 때의 안내는 재확인과 `unlink` 사이에서 불린다.
+ * @param after 시험 주입용.
  * @returns `{ skipped: true }`(KIS_CANO 없음) · `{ degraded: true }`(잠금 파일 생성 불가)
  *          · `{ path, release }`(정상). 셋 다 `release`가 있어 호출부는 분기하지 않는다.
  * @throws 같은 계좌의 **살아 있는** 데몬이 이미 있으면.
@@ -127,20 +135,22 @@ export function acquireAccountLock({
   root = null,
   dir = tmpdir(),
   log,
+  after = startedAfter,
 } = {}) {
   const path = accountLockPath(cano, mode, dir)
   if (path === null) return { skipped: true, release: () => {} }
 
   // 'wx' = 없을 때만 생성. 두 데몬이 동시에 "파일 없음"을 보고 둘 다 쓰는 경합을 막는다
   // (체크 후 쓰기로 나누면 그 틈이 그대로 남는다).
-  // 시도가 2회인 이유: stale을 치운 뒤 1회만 재시도한다. 그 사이 남이 잡았으면 그쪽이 이긴다.
-  for (let attempt = 0; attempt < 2; attempt++) {
+  // 시도가 4회인 이유: 판정하는 동안 잠금이 바뀌면 처음부터 다시 판정한다. 그 사이 남이 잡았으면 그쪽이 이긴다.
+  for (let attempt = 0; attempt < 4; attempt++) {
     try {
       const body = JSON.stringify({ pid, mode, root, startedAt: new Date().toISOString() })
       writeFileSync(path, `${body}\n`, { flag: 'wx', mode: 0o600 })
       // ★ 쓰기 성공만으로는 부족하다. 아래 stale 정리는 `unlink → wx`라, 둘이 같은 stale을
-      //   보면 A의 wx가 성공한 뒤 B의 unlink가 그것을 지우고 B도 성공할 수 있다. 창은
-      //   마이크로초지만 **이 모듈의 유일한 불변식이 뚫리는 유일한 경로**라 다시 확인한다.
+      //   보면 A의 wx가 성공한 뒤 B의 unlink가 그것을 지우고 B도 성공할 수 있다.
+      //   ⛔ 남은 파일을 만난 기동은 1초 쉬고 확인한다 — 곧바로 확인하면 B 의 unlink 가 그 뒤에 온다(32회 중 6회 실측 · `GX` F11).
+      if (attempt > 0) waitLockSettle()
       if (readHolder(path)?.pid !== pid) continue
       return { path, release: () => releaseIfOurs(path, pid) }
     } catch (e) {
@@ -155,7 +165,7 @@ export function acquireAccountLock({
     }
 
     const holder = readHolder(path)
-    if (holder !== null && holder.pid !== pid && !isStale(holder)) {
+    if (holder !== null && holder.pid !== pid && !isStale(holder, after)) {
       throw new Error(
         `같은 계좌에 데몬이 이미 실행 중입니다 (pid ${holder.pid}, mode=${holder.mode ?? '?'}, ` +
           `계좌 ${maskAccount(cano)}${holder.root ? `, 데이터 폴더 ${holder.root}` : ''}). ` +
@@ -164,7 +174,10 @@ export function acquireAccountLock({
       )
     }
 
-    // 우리 것이거나(재기동) 죽은 홀더다. 치우고 한 번 더 잡는다.
+    // 우리 것이거나(재기동) 죽은 홀더다. 판정하는 동안(조회 최대 5초) 남이 새로 잡았으면 지우지 않고 다시 판정한다.
+    // 내용을 못 읽었으면 남이 방금 만들어 아직 쓰는 중일 수 있다 — 쓸 시간을 준다.
+    if (holder === null) waitLockSettle()
+    if (JSON.stringify(readHolder(path)) !== JSON.stringify(holder)) continue
     if (holder !== null && holder.pid !== pid && log) {
       log(`계좌 잠금 stale 감지 (pid ${holder.pid}), 재사용`)
     }

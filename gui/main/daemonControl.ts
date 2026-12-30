@@ -1,6 +1,6 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { ipcMain, type MessageBoxOptions } from 'electron'
@@ -584,11 +584,70 @@ function buildStatus(roots: Roots, summarizePositions: SummarizeFn, cal: Calenda
   }
 }
 
-/** `state/daemon.pid`가 가리키는 **살아 있는** 외부 데몬의 pid. 없거나 stale이면 null. */
-function livePidFromFile(dataRoot: string): number | null {
-  const raw = readFileSync_safe(resolve(dataRoot, 'state', 'daemon.pid'))
-  const filePid = raw ? Number(raw.trim()) : NaN
-  return pidAlive(filePid) ? filePid : null
+// 후보 GX — `engine/daemonPid.mjs`(`startedAfter`·`runningDaemonPid`)의 사본이다. 이유와 금지 조항은 그쪽에 있다.
+// ⛔ 한쪽만 고치지 마라 — G-GX5 가 상수와 답을 대조한다.
+const START_MARGIN_MS = 60 * 1000
+const START_QUERY_TIMEOUT_MS = 5 * 1000
+const START_FALSE_TTL_MS = 10 * 60 * 1000
+const START_NULL_TTL_MS = 60 * 1000
+const HEARTBEAT_TRUST_MS = 5 * 60 * 1000
+
+type SpawnSyncLike = (cmd: string, args: string[], opts: object) => { status: number | null; stdout?: unknown }
+
+function queryStartMs(pid: number, run: SpawnSyncLike): number | null {
+  if (process.platform !== 'win32' || !process.env.SystemRoot) return null
+  const r = run(
+    join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-Command', `([DateTimeOffset](Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CreationDate).ToUnixTimeMilliseconds()`],
+    { encoding: 'utf8', timeout: START_QUERY_TIMEOUT_MS, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] },
+  )
+  const out = String(r.stdout ?? '').trim()
+  return r.status === 0 && /^\d{13}$/.test(out) ? Number(out) : null
+}
+
+const startedAfterMemo = new Map<string, { value: boolean | null; at: number }>()
+
+/** 그 번호의 프로세스가 `sinceMs` 보다 나중에 시작했는가. ⛔ `null`(모름)을 "데몬 아님" 으로 쓰지 마라. */
+export function startedAfter(
+  pid: number,
+  sinceMs: number,
+  { spawn: run = spawnSync as SpawnSyncLike, now = Date.now() }: { spawn?: SpawnSyncLike; now?: number } = {},
+): boolean | null {
+  if (!Number.isInteger(pid) || pid <= 0 || !Number.isFinite(sinceMs) || sinceMs < 1e12) return null
+  const key = `${pid}:${sinceMs}`
+  const hit = startedAfterMemo.get(key)
+  if (hit && (hit.value === true || Math.abs(now - hit.at) < (hit.value === false ? START_FALSE_TTL_MS : START_NULL_TTL_MS))) return hit.value
+  const startMs = queryStartMs(pid, run)
+  const value = startMs === null || startMs > now + START_MARGIN_MS ? null : startMs > sinceMs + START_MARGIN_MS
+  startedAfterMemo.set(key, { value, at: now })
+  return value
+}
+
+function readDaemonPidFile(dataRoot: string): { pid: number; mtimeMs: number } {
+  const file = resolve(dataRoot, 'state', 'daemon.pid')
+  try {
+    return { pid: Number(readFileSync(file, 'utf8').trim()), mtimeMs: statSync(file).mtimeMs }
+  } catch {
+    return { pid: 0, mtimeMs: 0 }
+  }
+}
+
+function heartbeatFresh(dataRoot: string, pid: number): boolean {
+  const hb = readJsonFile(resolve(dataRoot, 'state', 'daemon-status.json'))
+  return hb?.pid === pid && Math.abs(Date.now() - Date.parse(hb.lastTickAt)) <= HEARTBEAT_TRUST_MS
+}
+
+/** `state/daemon.pid`가 가리키는 **살아 있는** 외부 데몬의 pid. 없거나 stale이면 null. `after` 는 시험 주입용. */
+export function livePidFromFile(dataRoot: string, after: typeof startedAfter = startedAfter): number | null {
+  let seen = readDaemonPidFile(dataRoot)
+  for (let i = 0; i < 3; i++) {
+    if (!pidAlive(seen.pid)) return null
+    if (heartbeatFresh(dataRoot, seen.pid) || after(seen.pid, seen.mtimeMs) !== true) return seen.pid
+    const again = readDaemonPidFile(dataRoot)
+    if (again.pid === seen.pid && again.mtimeMs === seen.mtimeMs) return null
+    seen = again
+  }
+  return pidAlive(seen.pid) ? seen.pid : null
 }
 
 /**
@@ -731,8 +790,8 @@ function startDaemon(roots: Roots, dryRun: boolean) {
   if (child && child.exitCode === null) {
     return { error: '데몬이 이미 가동 중입니다.', code: 409 }
   }
-  const filePid = Number(readFileSync_safe(resolve(roots.data, 'state', 'daemon.pid'))?.trim())
-  if (pidAlive(filePid)) {
+  const filePid = livePidFromFile(roots.data)
+  if (filePid !== null) {
     return { error: `외부에서 기동된 데몬이 가동 중입니다 (pid ${filePid}).`, code: 409 }
   }
 

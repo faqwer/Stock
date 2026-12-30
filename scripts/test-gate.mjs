@@ -15709,12 +15709,12 @@ console.log('\n후보 AU-1 — 판독 전용 상태 대조 (G-AU1)')
   check('G-AU1 ⓕ 가드 순서·소유자 — daemonPid.mjs 3함수 import · .pid 직접 판독 0 · 미설정 < 로컬 가드 < 원격 하트비트 < 첫 select', () => {
     const imp = au1Cli.match(/^import \{([^}]*)\} from '\.\.\/engine\/daemonPid\.mjs'/m)
     assert.ok(imp, "sync-state.mjs 가 '../engine/daemonPid.mjs' 에서 import 하지 않는다")
-    for (const n of ['livePid', 'runningRolloverPid', 'runningBuildPlanPid']) {
+    for (const n of ['runningDaemonPid', 'runningRolloverPid', 'runningBuildPlanPid']) {
       assert.ok(new RegExp(`\\b${n}\\b`).test(imp[1]), `daemonPid.mjs import 에 ${n} 가 없다`)
     }
     assert.equal(arCount(au1Cli, /readFileSync/g), 0, 'sync-state.mjs 가 readFileSync 를 직접 쓴다 — pid 판독 사본 금지')
     const unconf = au1Cli.indexOf("'SYNC_UNCONFIGURED")
-    const guard = au1Cli.indexOf('livePid(')
+    const guard = au1Cli.indexOf('runningDaemonPid(')
     const guardEnd = au1Cli.indexOf('runningBuildPlanPid()')
     const hb = au1Cli.indexOf("'daemon_heartbeat'")
     const firstSelect = Math.min(...[au1Cli.indexOf('select('), au1Cli.indexOf('remoteRows(')].filter((i) => i >= 0))
@@ -16747,7 +16747,8 @@ console.log('\n후보 AU-3 — 포지션·국면 양방향 (G-AU3)')
     assert.ok(iPosPush > 0 && iLock > iPosPush, '포지션 쓰기 계획 뒤에 락을 쥐지 않는다')
     assert.ok(iLock > 0 && iBusy > iLock && iWrite > iBusy, `락 < 재확인 < 쓰기 순서가 아니다 (${iLock}/${iBusy}/${iWrite})`)
     assert.match(src, /const releaseLock = positionsWrite \? acquireRolloverLock\(\) : null/, '포지션을 쓰는 실행만 락을 쥐는 형태가 아니다')
-    assert.equal(arCount(au3Cli, /\.pid'/g), 1, "sync-state 에 'daemon.pid' 외의 .pid 리터럴이 있다 — 새 락 파일 금지(R3-9)")
+    assert.equal(arCount(au3Cli, /\.pid'/g), 0, "sync-state 에 .pid 리터럴이 있다 — 새 락 파일·직접 판독 금지(R3-9)")
+    assert.equal(arCount(au3Cli, /\['데몬', runningDaemonPid\(\)\]/g), 1, '데몬 가동 판독이 runningDaemonPid() 1곳이 아니다')
     assert.match(au3Cli, /^import \{[^}]*\bacquireRolloverLock\b[^}]*\} from '\.\.\/engine\/daemonPid\.mjs'/m)
     // 자기 락을 자기 가동으로 읽지 않는다(재확인이 영원히 BUSY 가 되는 결함).
     assert.match(au3Cli, /\.filter\(\(\[, pid\]\) => pid > 0 && pid !== process\.pid\)/)
@@ -41972,6 +41973,336 @@ console.log('\n후보 HB — 종가 매수·다음 날 시가 매도 (G-HB1 ~ G-
     assert.equal(at('2026-12-29T15:06:00', '2026-12-28'), true)
     assert.equal(at('2026-12-27T15:06:00'), false)
     assert.ok(readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'index.ts'), 'utf8').includes('await registerNightPick(roots)'))
+  })
+}
+
+// ---------------------------------------------------------------------------
+// 후보 GX — 남은 락의 번호를 다른 프로그램이 다시 쓰는 경우 (스펙 WORK-2026-12-30-gx-stale-daemon-pid-spec §3)
+//
+// ⚠️ 실제 자식 프로세스 + 임시 STOCK_ROOT·임시 잠금 폴더만 쓴다(실제 계좌 잠금 0건). 조회는 Windows 전용이라
+//    다른 OS 에서는 G-GX1 이 "지금 동작 유지" 만, G-GX4 는 아무것도 재지 않는다.
+// ---------------------------------------------------------------------------
+console.log('\n후보 GX — 남은 daemon.pid·계좌 잠금 (G-GX1~5)')
+{
+  const gxWin = process.platform === 'win32'
+  const gxUrl = (...p) => JSON.stringify(pathToFileURL(join(REPO_ROOT_PATH, ...p)).href)
+  const gxGui = createRequire(import.meta.url)(guiDaemonControlJs)
+  const gxEngine = await import('../engine/daemonPid.mjs')
+  const gxRead = (...p) => readFileSync(join(REPO_ROOT_PATH, ...p), 'utf8').replace(/\r\n/g, '\n')
+  const gxStrip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+  const HOUR = 3_600_000
+  const CANO = '12345678'
+
+  /** 임시 루트 1개 + 그 안에서 띄운 자식들. 끝나면 전부 끄고 지운다. */
+  const gxLab = async (fn) => {
+    const root = mkdtempSync(join(tmpdir(), 'gx-'))
+    mkdirSync(join(root, 'state'))
+    mkdirSync(join(root, 'locks'))
+    const kids = []
+    /** 자식은 결과를 `GX <json>` 한 줄로 낸다. `uptime` 을 주면 그 프로세스의 부팅 시각 판정만 바꾼다. */
+    const run = (code, { uptime = null } = {}) => {
+      const pre =
+        "import { createRequire, syncBuiltinESMExports } from 'node:module'\n" +
+        (uptime === null ? '' : `createRequire(${gxUrl('engine', 'paths.mjs')})('node:os').uptime = () => ${uptime}; syncBuiltinESMExports()\n`) +
+        "const fs = await import('node:fs'); const { join } = await import('node:path')\n" +
+        `const ROOT = process.env.STOCK_ROOT; const DIR = join(ROOT, 'locks'); const PIDF = join(ROOT, 'state', 'daemon.pid')\n` +
+        `const P = await import(${gxUrl('engine', 'daemonPid.mjs')}); const A = await import(${gxUrl('engine', 'accountLock.mjs')}); const D = await import(${gxUrl('engine', 'daemon.mjs')})\n` +
+        `const LOCKF = A.accountLockPath('${CANO}', 'paper', DIR)\n` +
+        "const out = (o) => fs.writeSync(1, 'GX ' + JSON.stringify(o) + '\\n')\n" +
+        'const nap = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)\n' +
+        "const until = (f, what) => { const end = Date.now() + 30000; while (!f()) { if (Date.now() > end) throw new Error('시험 신호 시간 초과: ' + what); nap(5) } }\n" +
+        "const mark = (n) => fs.writeFileSync(join(ROOT, n), ''); const wait = (n) => until(() => fs.existsSync(join(ROOT, n)), n)\n" +
+        "const attempt = (f) => { try { const r = f(); return { ok: true, r } } catch (e) { return { ok: false, msg: e.message } } }\n" +
+        `const lockAccount = (o = {}) => A.acquireAccountLock({ cano: '${CANO}', mode: 'paper', dir: DIR, ...o })\n`
+      const env = { ...process.env, STOCK_ROOT: root }
+      delete env.KIS_LIMITER_ROLE
+      const child = spawn(process.execPath, ['--input-type=module', '-e', pre + code], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+      kids.push(child)
+      const r = { child, text: '', err: '' }
+      child.stderr.on('data', (d) => (r.err += d))
+      r.result = new Promise((res, rej) => {
+        child.stdout.on('data', (d) => {
+          r.text += d
+          const line = r.text.split('\n').slice(0, -1).find((l) => l.startsWith('GX '))
+          if (line) res(JSON.parse(line.slice(3)))
+        })
+        child.on('close', (c) => rej(new Error(`자식이 결과 없이 끝났다(exit ${c}): ${r.err}${r.text}`)))
+      })
+      r.result.catch(() => {}) // 앞 단언이 먼저 던져도 처리되지 않은 거부로 죽지 않게
+      return r
+    }
+    /** 무관한 프로그램 흉내 — 방금 뜬 프로세스. */
+    const stranger = () => {
+      const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300000)'], { stdio: 'ignore' })
+      kids.push(c)
+      return c.pid
+    }
+    /** 18시간 전에 죽은 데몬이 남긴 두 잠금. */
+    const leave = (pid) => {
+      const old = new Date(Date.now() - 18 * HOUR)
+      writeFileSync(join(root, 'state', 'daemon.pid'), String(pid))
+      utimesSync(join(root, 'state', 'daemon.pid'), old, old)
+      writeFileSync(gxLockFile(join(root, 'locks')), `${JSON.stringify({ pid, mode: 'paper', startedAt: old.toISOString() })}\n`)
+    }
+    try {
+      return await fn({ root, run, stranger, leave })
+    } finally {
+      for (const c of kids) {
+        if (c.exitCode === null && c.signalCode === null) {
+          const closed = new Promise((res) => c.on('exit', res))
+          c.kill('SIGKILL')
+          await closed
+        }
+      }
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  }
+  const { accountLockPath: gxPath } = await import('../engine/accountLock.mjs')
+  const gxLockFile = (dir) => gxPath(CANO, 'paper', dir)
+  const gxHeartbeat = (root, pid, ageMs) =>
+    writeFileSync(join(root, 'state', 'daemon-status.json'), JSON.stringify({ pid, mode: 'paper', dryRun: false, lastTickAt: new Date(Date.now() - ageMs).toISOString() }))
+
+  await check('G-GX1 번호 재사용 — 18시간 전 잠금의 번호를 방금 뜬 프로세스가 쓴다 → runningDaemonPid 0 · acquireLock 이 자기 번호로 덮는다 · 계좌 잠금도 잡는다(빠른 시작 = 부팅은 훨씬 전) · GUI 는 데몬 없음', () =>
+    gxLab(async ({ root, run, stranger, leave }) => {
+      const pid = stranger()
+      leave(pid)
+      gxHeartbeat(root, pid, 18 * HOUR)
+      const gui = [gxGui.livePidFromFile(root), gxGui.daemonRunState(root).kind]
+      const r = await run(
+        'const running = P.runningDaemonPid(); const lock = attempt(() => { D.acquireLock() }); const text = fs.readFileSync(PIDF, "utf8")\n' +
+          'const acct = attempt(() => lockAccount().path === LOCKF); const held = JSON.parse(fs.readFileSync(LOCKF, "utf8")).pid\n' +
+          'out({ me: process.pid, running, lock, text, acct, held })',
+        { uptime: 400 * 86400 },
+      ).result
+      if (!gxWin) {
+        assert.deepEqual([gui, r.running, r.lock.ok, r.acct.ok], [[pid, 'external'], pid, false, false], '조회할 수 없는 OS 에서 지금 동작(막는다)이 바뀌었다')
+        return
+      }
+      assert.equal(r.running, 0, '무관한 프로세스를 데몬으로 읽었다')
+      assert.equal(r.lock.ok, true, `acquireLock 이 거부했다: ${r.lock.msg}`)
+      assert.equal(r.text, String(r.me), 'daemon.pid 를 자기 번호로 덮지 않았다')
+      assert.equal(r.acct.ok, true, `계좌 잠금이 거부했다: ${r.acct.msg}`)
+      assert.equal(r.held, r.me, '계좌 잠금이 자기 번호가 아니다')
+      assert.deepEqual(gui, [null, 'none'], 'GUI 가 무관한 프로세스를 데몬으로 읽었다')
+    }))
+
+  await check('G-GX2 ★ 살아 있는 데몬 — 실제로 잠금을 쥔 프로세스는 하트비트가 없어도·낡았어도·신선해도 네 자리 모두 막는다 · 부팅 시각이 틀리게 나와도 계좌 잠금은 막는다', () =>
+    gxLab(async ({ root, run }) => {
+      const holder = run('D.acquireLock(); lockAccount(); out({ pid: process.pid }); setTimeout(() => {}, 300000)')
+      const { pid } = await holder.result
+      const before = [readFileSync(join(root, 'state', 'daemon.pid'), 'utf8'), readFileSync(gxLockFile(join(root, 'locks')), 'utf8')]
+      assert.equal(before[0], String(pid))
+      for (const [label, age] of [['하트비트 없음', null], ['하트비트 3일 전', 72 * HOUR], ['하트비트 6분 전', 6 * 60_000], ['하트비트 신선', 1000]]) {
+        if (age !== null) gxHeartbeat(root, pid, age)
+        assert.equal(gxGui.livePidFromFile(root), pid, `${label}: GUI 가 산 데몬을 없다고 본다`)
+        // uptime 0 = 방금 부팅했다고 나온다 — 부팅 시각만 보면 산 데몬의 잠금이 "부팅 전" 이 된다(F8).
+        const r = await run(
+          'out({ running: P.runningDaemonPid(), lock: attempt(() => { D.acquireLock() }), acct: attempt(() => { lockAccount() }) })',
+          { uptime: gxWin ? 0 : null },
+        ).result
+        assert.equal(r.running, pid, `${label}: runningDaemonPid 가 산 데몬을 없다고 본다`)
+        assert.equal(r.lock.ok, false, `${label}: acquireLock 이 산 데몬을 밀어냈다 — 데몬이 둘 뜬다`)
+        assert.match(r.lock.msg, new RegExp(`daemon 이미 실행 중 \\(pid ${pid}\\)`))
+        assert.equal(r.acct.ok, false, `${label}: 계좌 잠금이 산 데몬을 밀어냈다`)
+        assert.match(r.acct.msg, new RegExp(`이미 실행 중입니다 \\(pid ${pid},`))
+      }
+      assert.deepEqual([readFileSync(join(root, 'state', 'daemon.pid'), 'utf8'), readFileSync(gxLockFile(join(root, 'locks')), 'utf8')], before, '거부하면서 잠금을 바꿨다')
+    }))
+
+  // 엔진·GUI 사본을 같은 표로 돌린다(G-GX3·5). 기준 S · 지금 = S + 1시간.
+  const gxCopies = [['엔진', gxEngine.startedAfter], ['GUI', gxGui.startedAfter]]
+  await check('G-GX3 모르면 막는다 — 조회 실패·시간 초과·빈 답·날짜 문자열·미래 시각·손상된 기준 → null · 60초 경계 · 기억 셋(계속/10분/60초) · null 은 세 판독 모두 "살아 있음" · 못 읽는 파일은 기동 중단', async () => {
+    const S = 1_790_000_000_000
+    const now = S + HOUR
+    const ok = (v) => ({ status: 0, stdout: `${v}\r\n` })
+    for (const [who, startedAfter] of gxCopies) {
+      let pid = 4_000_000 // 행마다 다른 번호 — 기억이 섞이지 않게
+      const ask = (answer, ...since) => {
+        let calls = 0
+        const v = startedAfter((pid += 4), since.length ? since[0] : S, { now, spawn: () => (calls++, answer) })
+        return [v, calls]
+      }
+      const rows = [
+        ['60초 넘게 나중', ok(S + 60_001), true],
+        ['60초 나중(경계)', ok(S + 60_000), false],
+        ['먼저 시작', ok(S - 40), false],
+        ['지금보다 60초 미래(경계)', ok(now + 60_000), true],
+        ['지금보다 60초 넘게 미래', ok(now + 60_001), null],
+        ['종료 코드 1 · 빈 출력(없는 번호)', { status: 1, stdout: '' }, null],
+        ['종료 코드 1 인데 숫자', { status: 1, stdout: String(S + 90_000) }, null],
+        ['시간 초과', { status: null, signal: 'SIGTERM', stdout: '' }, null],
+        ['시간 초과인데 숫자', { status: null, signal: 'SIGTERM', stdout: String(S + 90_000) }, null],
+        ['실행 실패', { status: null, error: new Error('ENOENT') }, null],
+        ['빈 답', ok(''), null],
+        ['날짜 문자열', ok('2026-12-30 08:55:00'), null],
+        ['현지 날짜 문자열', ok('2026년 12월 30일 수요일 오전 8:55:00'), null],
+        ['WMI 날짜', ok('20261230085500.123456+540'), null],
+        ['12자리', ok('179000009000'), null],
+        ['14자리', ok(`${S + 90_000}0`), null],
+        ['두 줄', ok(`${S + 90_000}\r\n${S + 90_000}`), null],
+      ]
+      for (const [label, answer, want] of rows) assert.deepEqual(ask(answer), gxWin ? [want, 1] : [null, 0], `${who} · ${label}`)
+      for (const since of [NaN, undefined, null, 0, -1, 1000, Infinity, String(S)]) assert.deepEqual(ask(ok(S + 90_000), since), [null, 0], `${who} · 기준 시각 ${since}`)
+      for (const p of [0, -4, 1.5, NaN, undefined, '1234; calc']) assert.deepEqual([startedAfter(p, S, { now, spawn: () => assert.fail('조회했다') })], [null], `${who} · 번호 ${p}`)
+      if (!gxWin) continue
+
+      // 실제 시간 초과 — 응답 없는 프로그램을 짧은 상한으로 부른다.
+      assert.equal(startedAfter((pid += 4), S, { now, spawn: (_c, _a, o) => spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { ...o, timeout: 300 }) }), null, `${who} · 실제 시간 초과`)
+      // 부르는 방법 — 절대 경로 · 5초 · 창 숨김.
+      startedAfter((pid += 4), S, {
+        now,
+        spawn: (cmd, args, o) => {
+          assert.match(cmd, /^[A-Z]:\\.*\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/i, who)
+          assert.deepEqual([args[0], args[1], o.timeout, o.windowsHide], ['-NoProfile', '-NonInteractive', 5000, true], who)
+          assert.ok(args.at(-1).includes(`ProcessId=${pid}'`) && args.at(-1).endsWith('.ToUnixTimeMilliseconds()'), who)
+          return ok(S)
+        },
+      })
+      // 기억 — [답, 다시 묻지 않는 마지막 경과, 다시 묻는 첫 경과]
+      for (const [answer, keep, again] of [[ok(S + 90_000), 400 * 86_400_000, null], [ok(S), 599_999, 600_000], [ok(''), 59_999, 60_000]]) {
+        const p = (pid += 4)
+        let calls = 0
+        const at = (t) => startedAfter(p, S, { now: now + t, spawn: () => (calls++, answer) })
+        const first = at(0)
+        assert.deepEqual([at(keep), calls], [first, 1], `${who} · ${keep}ms 안에 다시 물었다`)
+        if (again !== null) assert.deepEqual([at(again), calls], [first, 2], `${who} · ${again}ms 뒤에도 묻지 않았다`)
+      }
+    }
+    // 모름 → 막는다(실제 소비 자리 셋) · 읽지 못하는 daemon.pid → 판독은 0, 기동은 중단.
+    await gxLab(async ({ root, run, stranger }) => {
+      const pid = stranger()
+      writeFileSync(join(root, 'state', 'daemon.pid'), String(pid))
+      writeFileSync(gxLockFile(join(root, 'locks')), JSON.stringify({ pid, mode: 'paper', startedAt: new Date().toISOString() }))
+      assert.equal(gxGui.livePidFromFile(root, () => null), pid, 'GUI 가 모름을 "데몬 아님" 으로 썼다')
+      const r = await run(
+        'const no = () => null\n' +
+          'const running = P.runningDaemonPid({ after: no }); const lock = attempt(() => { D.acquireLock({ running: () => P.runningDaemonPid({ strict: true, after: no }) }) }); const acct = attempt(() => { lockAccount({ after: no }) })\n' +
+          'fs.unlinkSync(PIDF); fs.mkdirSync(PIDF)\n' +
+          'out({ running, lock, acct, dir: P.runningDaemonPid(), strict: attempt(() => P.runningDaemonPid({ strict: true })), dirLock: attempt(() => { D.acquireLock() }) })',
+      ).result
+      assert.equal(r.running, pid, 'runningDaemonPid 가 모름을 "데몬 아님" 으로 썼다')
+      assert.deepEqual([r.lock.ok, r.acct.ok], [false, false], '모르는데 잠금을 넘겨받았다')
+      assert.deepEqual([r.dir, r.strict.ok, r.dirLock.ok], [0, false, false], '읽지 못하는 daemon.pid 앞에서 기동했다(또는 판독이 던졌다)')
+    })
+  })
+
+  await check('G-GX4 ★★ 동시 기동 — 낡은 잠금 앞의 두 프로세스 중 정확히 하나만 통과한다(daemon.pid·계좌 잠금 각각 · 판정이 느린 쪽 · 재확인과 덮어쓰기 사이의 틈) · 쓰는 중인 잠금을 낡았다고 지우지 않는다', async () => {
+    if (!gxWin) return
+    // 판정은 실제 조회 그대로이고 시험용 지연만 끼운다. A 는 언제나 지연 없는 실제 경로다.
+    const take = { pid: (o) => `D.acquireLock(${o})`, acct: (o) => `lockAccount(${o})` }
+    const contender = (what, opts, { onOk = '' } = {}) => `const r = attempt(() => { ${take[what](opts)} }); ${onOk}; out({ me: process.pid, ...r }); wait('done')`
+    // 판정 뒤에 멈춘다 — A 가 잠금을 완전히 잡은 뒤에야 답을 돌려준다.
+    const slowJudge = {
+      pid: "{ running: () => { const v = P.runningDaemonPid({ strict: true }); if (!fs.existsSync(join(ROOT, 'b'))) { mark('b'); wait('a') } return v } }",
+      acct: "{ after: (p, s) => { const v = P.startedAfter(p, s); if (!fs.existsSync(join(ROOT, 'b'))) { mark('b'); wait('a') } return v } }",
+    }
+    // 재확인까지 통과한 뒤에 멈춘다 — A 가 잠금을 쓰고 (1초 확인이 없다면) 통과해 버린 다음에 덮는다.
+    const gap = (file) => `{ ${file === 'PIDF' ? 'say' : 'log'}: () => { if (fs.existsSync(join(ROOT, 'b'))) return; const was = fs.readFileSync(${file}, 'utf8'); mark('b'); until(() => { try { const t = fs.readFileSync(${file}, 'utf8'); return t !== '' && t !== was } catch { return false } }, 'A 의 쓰기'); nap(100) } }`
+    for (const [label, what, bOpts, winner] of [
+      ['daemon.pid · 느린 판정', 'pid', slowJudge.pid, 'a'],
+      ['daemon.pid · 덮기 직전의 틈', 'pid', gap('PIDF'), 'b'],
+      ['계좌 잠금 · 느린 판정', 'acct', slowJudge.acct, 'a'],
+      ['계좌 잠금 · 지우기 직전의 틈', 'acct', gap('LOCKF'), 'b'],
+    ]) {
+      await gxLab(async ({ root, run, stranger, leave }) => {
+        leave(stranger())
+        const b = run(contender(what, bOpts))
+        const a = run(`wait('b')\n${contender(what, '', { onOk: "mark('a')" })}`)
+        const [ra, rb] = await Promise.all([a.result, b.result])
+        assert.deepEqual([ra.ok, rb.ok], [winner === 'a', winner === 'b'], `${label}: 통과 = A ${ra.ok}(${ra.msg ?? ''}) · B ${rb.ok}(${rb.msg ?? ''}) — 정확히 하나여야 한다`)
+        const file = what === 'pid' ? join(root, 'state', 'daemon.pid') : gxLockFile(join(root, 'locks'))
+        const held = readFileSync(file, 'utf8')
+        assert.equal(what === 'pid' ? Number(held) : JSON.parse(held).pid, winner === 'a' ? ra.me : rb.me, `${label}: 잠금이 통과한 쪽의 것이 아니다`)
+      })
+    }
+    // 상대가 막 만들어 아직 내용을 쓰는 중인 계좌 잠금 — 빈 파일을 낡았다고 지우면 둘이 함께 통과한다.
+    await gxLab(async ({ root, run }) => {
+      const file = gxLockFile(join(root, 'locks'))
+      const fd = openSync(file, 'wx') // 상대의 'wx' 직후 — 내용은 이 fd 로 나중에 쓴다
+      const r = run("mark('b'); out({ me: process.pid, ...attempt(() => { lockAccount() }) })")
+      while (!existsSync(join(root, 'b'))) await new Promise((res) => setTimeout(res, 5))
+      await new Promise((res) => setTimeout(res, 100))
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, mode: 'paper', startedAt: new Date().toISOString() }))
+      closeSync(fd)
+      assert.equal((await r.result).ok, false, '쓰는 중인 잠금을 지우고 통과했다')
+      assert.equal(JSON.parse(readFileSync(file, 'utf8')).pid, process.pid, '상대의 잠금이 사라졌다')
+    })
+  })
+
+  // 판독 함수를 같은 상황들로 돌린다 — 엔진은 자식(STOCK_ROOT), GUI 는 이 프로세스에서. 자식에 소스로 넘기므로 바깥 이름을 쓰지 않는다.
+  const gxStates = (judge, root, alive, fs, join) => {
+    const pidf = join(root, 'state', 'daemon.pid')
+    const hbf = join(root, 'state', 'daemon-status.json')
+    const got = []
+    const put = (text) => { fs.rmSync(pidf, { force: true }); if (text !== null) fs.writeFileSync(pidf, text) }
+    for (const [name, text] of [['없음', null], ['빈 파일', ''], ['글자', 'abc'], ['NUL', '\0\0\0\0'], ['죽은 번호', '999999'], ['음수', '-1']]) {
+      put(text)
+      got.push([name, judge(() => { throw new Error('죽은 번호를 조회했다') })])
+    }
+    for (const [hb, pid, age] of [['없음', 0, 0], ['신선', alive, 1000], ['4분 59초', alive, 299000], ['5분 1초', alive, 301000], ['3일', alive, 259200000], ['남의 것', alive + 1, 1000], ['미래', alive, -3600000]]) {
+      fs.rmSync(hbf, { force: true })
+      if (pid) fs.writeFileSync(hbf, JSON.stringify({ pid, lastTickAt: new Date(Date.now() - age).toISOString() }))
+      for (const v of [true, false, null]) {
+        put(`${alive}\n`)
+        let calls = 0
+        const r = judge(() => { calls++; return v })
+        got.push([`하트비트 ${hb} · ${v}`, r === alive, calls])
+      }
+    }
+    fs.writeFileSync(hbf, '{ 반쪽')
+    got.push(['깨진 하트비트', judge(() => true), judge(() => false) === alive])
+    // 조회하는 동안 데몬이 새로 떴다(같은 번호 · 새 파일) — 처음부터 다시 판정한다.
+    put(String(alive))
+    let n = 0
+    let stamp = 0
+    const touch = () => { n++; const t = new Date(1790000000000 + ++stamp * 1000); fs.utimesSync(pidf, t, t) }
+    got.push(['판정 중 교체 1회', judge(() => { if (n > 0) return false; touch(); return true }) === alive, n])
+    n = 0
+    got.push(['계속 교체', judge(() => { touch(); return true }) === alive, n])
+    n = 0
+    got.push(['판정 중 삭제', judge(() => { n++; fs.rmSync(pidf); return true }), n])
+    return got
+  }
+
+  await check('G-GX5 두 벌이 같다 — 같은 상황에 같은 답 · 상수·조회 명령 일치 · daemon.pid 를 직접 읽는 자리가 더 없다 · startDaemon 은 공용 판독을 쓴다', async () => {
+    await gxLab(async ({ root, run, stranger }) => {
+      const pid = stranger()
+      const gui = gxStates((after) => gxGui.livePidFromFile(root, after) ?? 0, root, pid, { rmSync, writeFileSync, utimesSync }, join)
+      const eng = await run(`out((${gxStates.toString()})((after) => P.runningDaemonPid({ after }), ROOT, ${pid}, fs, join))`).result
+      assert.deepEqual(gui, eng, '엔진과 GUI 의 답이 갈라졌다')
+      const row = (k) => eng.find(([n]) => n === k).slice(1)
+      for (const k of ['없음', '빈 파일', '글자', 'NUL', '죽은 번호', '음수']) assert.deepEqual(row(k), [0], k)
+      for (const hb of ['없음', '5분 1초', '3일', '남의 것', '미래']) {
+        assert.deepEqual([row(`하트비트 ${hb} · true`), row(`하트비트 ${hb} · false`), row(`하트비트 ${hb} · null`)], [[false, 1], [true, 1], [true, 1]], `하트비트 ${hb}`)
+      }
+      for (const hb of ['신선', '4분 59초']) for (const v of ['true', 'false', 'null']) assert.deepEqual(row(`하트비트 ${hb} · ${v}`), [true, 0], `하트비트 ${hb} — 조회 없이 살아 있음이어야 한다`)
+      assert.deepEqual(row('깨진 하트비트'), [0, true])
+      assert.deepEqual([row('판정 중 교체 1회'), row('계속 교체'), row('판정 중 삭제')], [[true, 1], [true, 3], [0, 1]])
+    })
+
+    const src = { 엔진: gxRead('engine', 'daemonPid.mjs'), GUI: gxRead('gui', 'main', 'daemonControl.ts') }
+    for (const [name, want] of [['START_MARGIN_MS', '60 * 1000'], ['START_QUERY_TIMEOUT_MS', '5 * 1000'], ['START_FALSE_TTL_MS', '10 * 60 * 1000'], ['START_NULL_TTL_MS', '60 * 1000'], ['HEARTBEAT_TRUST_MS', '5 * 60 * 1000']]) {
+      for (const [who, s] of Object.entries(src)) assert.equal(s.match(new RegExp(`^const ${name} = ([\\d *]+)`, 'm'))?.[1].trim(), want, `${who} ${name}`)
+    }
+    const command = (s) => s.match(/'-Command', `[^`]*`/g)
+    assert.equal(command(src.엔진)?.length, 1)
+    assert.deepEqual(command(src.GUI), command(src.엔진), '조회 명령이 갈라졌다')
+
+    const hits = spawnSync('git', ['grep', '--untracked', '-l', '-F', 'daemon.pid', '--', 'engine', 'scripts', 'gui/main', 'gui/renderer/src'], { cwd: REPO_ROOT_PATH, encoding: 'utf8' })
+    assert.equal(hits.status, 0, hits.stderr)
+    const direct = hits.stdout.split('\n').filter(Boolean)
+      .filter((f) => !/^scripts\/test-/.test(f))
+      .filter((f) => /daemon\.pid['"`]/.test(gxStrip(gxRead(f))))
+    assert.deepEqual(direct.sort(), ['engine/daemon.mjs', 'engine/daemonPid.mjs', 'gui/main/daemonControl.ts', 'scripts/analysis/t0.ps1'], 'daemon.pid 를 직접 다루는 파일이 늘었다 — runningDaemonPid() 를 쓴다')
+    for (const f of ['engine/daemon.mjs', 'engine/daemonPid.mjs', 'gui/main/daemonControl.ts']) assert.equal((gxStrip(gxRead(f)).match(/['"`]daemon\.pid['"`]/g) ?? []).length, 1, `${f} 에 daemon.pid 판독 사본이 있다`)
+    // 데몬의 직접 판독은 둘뿐이다 — 재확인(readText)과 해제(release). 산 데몬 판정은 공용 판독이 한다.
+    const daemon = gxStrip(gxRead('engine', 'daemon.mjs'))
+    assert.equal((daemon.match(/readFileSync\(PID_FILE/g) ?? []).length, 2)
+    assert.equal((daemon.match(/runningDaemonPid\(/g) ?? []).length, 1, '데몬이 기동 말고 다른 곳(감시 루프)에서 조회한다')
+    const start = src.GUI.slice(src.GUI.indexOf('\nfunction startDaemon('), src.GUI.indexOf('\nconst GRACEFUL_STOP_TIMEOUT_MS'))
+    assert.ok(start.length > 1000, 'startDaemon 본문을 찾지 못했다')
+    assert.match(start, /livePidFromFile\(roots\.data\)/)
+    assert.doesNotMatch(start, /pidAlive\(/, 'startDaemon 에 자체 판독이 남았다')
   })
 }
 

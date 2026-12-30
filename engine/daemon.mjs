@@ -43,7 +43,7 @@ import {
   startedBeforeAuction,
   withoutUnsettledNightBuys,
 } from './nightClose.mjs'
-import { runningRolloverPid } from './daemonPid.mjs'
+import { runningDaemonPid, runningRolloverPid, waitLockSettle } from './daemonPid.mjs'
 import { guardRemoteDaemon, hostIdPath, readOrCreateHostId } from './hostGuard.mjs'
 import { CLOSED_SUSPECT_MIN_TICKERS, VOLUME_CHANGE_INTERVAL_MS, createSessionWatch } from './sessionWatch.mjs'
 import { resolveIntradayTrigger } from './intradayTrigger.mjs'
@@ -326,24 +326,33 @@ function writeHeartbeat() {
 
 // ---------- PID lock (§9.5) ----------
 
-function acquireLock() {
+/** @param running·say 시험 주입용. `say` 는 재확인과 덮어쓰기 사이에서 불린다. */
+export function acquireLock({ running = () => runningDaemonPid({ strict: true }), say = log } = {}) {
   // ★ **데이터 루트가 비어 있을 수 있다** — 설치본의 첫 실행이 그렇다(단계 2.5 S4 실측).
   //   `writeJSON`은 스스로 mkdir하지만 아래 pid 쓰기는 raw `writeFileSync`이고, 그것이
   //   **데몬의 첫 쓰기**라 여기서 ENOENT가 나면 기동 자체가 불가능하다. 개발 모드에서는
   //   리포에 `state/`가 이미 있어 영영 드러나지 않는 결함이었다.
   mkdirSync(dirname(PID_FILE), { recursive: true })
-  if (existsSync(PID_FILE)) {
-    const existing = Number(readFileSync(PID_FILE, 'utf8'))
-    if (Number.isFinite(existing) && existing !== process.pid) {
-      try {
-        process.kill(existing, 0) // 존재 확인만 (신호 X)
-        throw new Error(`daemon 이미 실행 중 (pid ${existing}). state/daemon.pid 확인.`)
-      } catch (e) {
-        if (e.code !== 'ESRCH') throw e
-        log(`stale lock 감지 (pid ${existing}), 재사용`)
-      }
+  // 파일이 있는데 읽지 못하면 던진다 — 산 데몬의 락인지 모르는 채 덮지 않는다.
+  const readText = () => {
+    try {
+      return readFileSync(PID_FILE, 'utf8')
+    } catch (e) {
+      if (e?.code === 'ENOENT') return null
+      throw e
     }
   }
+  // 판정하는 동안(조회 최대 5초) 다른 데몬이 잠금을 잡았을 수 있다 — 덮기 직전에 다시 읽어 다르면 처음부터(`GX` R3).
+  let before
+  let attempt = 1
+  for (; ; attempt++) {
+    before = readText()
+    const existing = running()
+    if (existing && existing !== process.pid) throw new Error(`daemon 이미 실행 중 (pid ${existing}). state/daemon.pid 확인.`)
+    if (readText() === before) break
+    if (attempt === 4) throw new Error('daemon 잠금을 잡지 못했습니다 — 판정하는 동안 state/daemon.pid 가 계속 바뀌었습니다.')
+  }
+  if (before !== null && Number(before) !== process.pid) say(`stale lock 감지 (pid ${Number(before)}), 재사용`)
   writeFileSync(PID_FILE, String(process.pid), { mode: 0o600 })
   const release = () => {
     try {
@@ -364,6 +373,11 @@ function acquireLock() {
     release()
     process.exit(0)
   })
+  // ⛔ 남은 파일을 만난 기동은 1초 뒤에 자기 번호인지 다시 본다 — 위 재확인만으로는 두 기동이 함께 통과한다(32회 중 6회 실측 · `GX` F11).
+  if (before !== null || attempt > 1) {
+    waitLockSettle()
+    if (readText() !== String(process.pid)) throw new Error('다른 데몬이 같은 순간에 잠금을 가져갔습니다 — 이 데몬은 기동하지 않습니다. state/daemon.pid 확인.')
+  }
 }
 
 /**
