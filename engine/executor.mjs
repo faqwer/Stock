@@ -352,6 +352,7 @@ const ISOLATE_ALERT_MS = 180_000
 /**
  * "취소할 잔량 없음"(ⓐ) 인식 (R8). 전량 체결된 지정가를 90초 취소 경로가 부르면 이 응답이 온다.
  * ponytail: live `msg_cd` 는 미측정이라 집합이 비어 있다 — 첫 관측 시 채운다(별도 커밋 · §11).
+ * ⛔ 뜻이 확인되지 않은 코드를 더하지 마라 — ⓐ 는 10분 뒤 체결 0 확정의 근거다(GY R3). 다른 거절에도 쓰이는 코드면 거짓 0주가 된다.
  */
 const NO_REMAINING_MSG_CDS = new Set()
 export function isNoRemainingCancelError(e) {
@@ -413,7 +414,7 @@ export function classifyBalanceDelta({ side, Q, B, H, P, localPre, noRemaining, 
   let canceled = false
   // f === 0 은 "이 주문 체결을 잔고가 못 봤다" 일 뿐이다 — 닫으면 위 CANCELED_ZERO 의 `O === Q` 보호를
   // 우회한다(요약·잔고가 함께 늦으면 체결 0 오확정). 사유를 부분체결과 갈라 알림이 오독되지 않게 한다.
-  // 예외는 정착(BU §3.1 · isSettled)뿐이다 — 반영 지연 가능성이 닫힌 뒤의 `C === 0 && H === B` 는 KIS 가
+  // 예외는 정착(BU §3.1 · isSettled · 매도는 ⓐ 뒤 600초도 — GY R3)뿐이다 — 반영 지연 가능성이 닫힌 뒤의 `C === 0 && H === B` 는 KIS 가
   // 말한 체결 0 이다. 시간은 신뢰 조건일 뿐 근거가 아니다(⛔ `C === 0` 을 빼지 마라 — 체결을 지운다).
   if (f === 0) {
     if (settled === true && C === 0) return { kind: 'CANCELED_ZERO', filledQty: 0, avgFillPrice: null, canceled: true }
@@ -444,14 +445,16 @@ function kstYmd(iso) {
  * 이 주문을 **내기 전에** 장부에 반영한 같은 날(KST)·종목·방향의 체결 (GV R6). 데몬이 체결을 수량에 반영하는 곳은 `FILL_CONFIRMED` 를
  * 적은 직후 한 곳이라 이 줄이 원천이다. ⛔ 메모리 목록으로 바꾸지 마라 — 오전 익절 → 재기동 → 오후 손절에서 비어 있다.
  * ⛔ 시각 조건을 빼지 마라 — 확정 줄을 적고 보유를 저장하기 전에 꺼지면, 이 주문 자신의 줄이 앞 체결로 빠져 실보유가 격리된다.
- * 그렇게 다시 확정된 주문은 줄이 두 개라 주문당 한 번만 센다(주문번호가 없으면 그 줄에 적어 둔 제출 시각으로 묶는다).
+ * "같은 날" 은 확정한 날이 아니라 **주문을 낸 날**이다 (GY R2) — KIS 합계가 주문일로 센다. 어제 낸 주문이 오늘 확정된 줄을 오늘 합계에서 빼면
+ * 오늘 첫 매도가 격리된다. `submittedAt` 이 없는 옛 줄만 `ts` 로 본다.
+ * 그렇게 다시 확정된 주문은 줄이 두 개라 주문당 한 번만 센다 — 제출 시각이 먼저다(번호 없이 확정한 뒤 번호로 다시 확정되면 번호가 다르다).
  */
 function bookedFills(rows, p) {
   const { side, submittedAt } = p.pendingOrder
   const byOrder = new Map()
   for (const r of rows) {
     if (r?.event !== 'FILL_CONFIRMED' || r.dryRun !== false || r.ticker !== p.ticker || r.side !== side) continue
-    if (kstYmd(r.ts) === kstYmd(submittedAt) && Date.parse(r.ts) <= Date.parse(submittedAt)) byOrder.set(r.orderId ?? r.submittedAt ?? r.ts, r)
+    if (kstYmd(r.submittedAt ?? r.ts) === kstYmd(submittedAt) && Date.parse(r.ts) <= Date.parse(submittedAt)) byOrder.set(r.submittedAt ?? r.orderId ?? r.ts, r)
   }
   return [...byOrder.values()]
 }
@@ -504,6 +507,7 @@ function fallbackDue(po, now) {
  *   매도는 기존대로 `pendingOrder` 만 제거해 손절 감시를 되살린다.
  *   ⛔ **"이 주문의 체결" 일 때만 확정한다 (GV R6)** — KIS 체결 조회·요약은 그날 그 종목·방향 **전체**라 같은 날 앞 체결이 섞인다.
  *   이미 확정한 주문번호에는 매칭하지 않고 · 합계에서 앞 체결을 빼고 · 잔고와 맞춰 본다. 셋은 막는 날이 다르다 — 하나도 빼지 마라.
+ *   앞 체결 빼기는 **주문번호가 있어도** 한다 (GY R1) — 상세 행이 없으면 주문번호는 합계에서 이 주문을 가려 주지 못한다.
  *
  * ★ **상세 행이 없는 주문번호 pending**(BO R3)은 60초부터 요약 → 잔고 증분으로 확정한다(R4·R5).
  *   못 하면 가드를 유지하고 180초에 격리 알림 1건 · 점검 상한 12회에 1건 더(R6).
@@ -556,8 +560,6 @@ export async function resolvePendingOrders(
   // 미확정 pending 이 있으면 executions 를 한 번 부르고 아래 fillOf 와 재사용한다 —
   // 같은 tick 안에서 API 두 번 부르지 않는다(§5.3 rate 예산).
   const anyUnconfirmed = positions.some((p) => p.pendingOrder?.status === 'unconfirmed')
-  // ⛔ 확정 루프 안에서 읽지 마라 (GV R6) — 도중에 던지면 먼저 확정한 종목의 체결 줄이 다음 바퀴에 한 번 더 남는다.
-  const ledger = !dryRun && anyUnconfirmed ? readJSONLTolerant(statePath('trades.jsonl')).rows : []
 
   let executions = null
   let fillOf
@@ -597,6 +599,11 @@ export async function resolvePendingOrders(
     }
     hasRow = (id) => byOrderId.has(id) || canceledByOrigin.has(id)
   }
+
+  // 앞 체결의 원천. 합계로 확정할 주문이 있는 바퀴만 읽는다 — 상세 행이 있는 평소 바퀴는 판독 실패에 막히지 않는다.
+  // ⛔ 확정 루프 안에서 읽지 마라 (GV R6) — 도중에 던지면 먼저 확정한 종목의 체결 줄이 다음 바퀴에 한 번 더 남는다.
+  const needLedger = !dryRun && (anyUnconfirmed || positions.some(({ pendingOrder: po }) => po?.orderId && !hasRow(po.orderId) && fallbackDue(po, now)))
+  const ledger = needLedger ? readJSONLTolerant(statePath('trades.jsonl')).rows : []
 
   // ── 1단계: 미확정 pending 을 실체결 조회에서 매칭해 orderId 회수 (§③-3-c).
   //
@@ -687,20 +694,26 @@ export async function resolvePendingOrders(
       fallbackLog.push({ ticker: p.ticker, msg: `체결 요약 조회 실패: ${e?.message ?? e}` })
       return { reason: 'SUMMARY_ERROR', H: null }
     }
-    // GV R6 — 앞 체결을 뺀 나머지가 이 주문의 몫이다. 주문수량 합계는 "모름" 으로 둔다 — 체결 줄의 날짜는 확정 시각이라 더 뺄 수 있고,
-    //   그때 합계가 0 이 되면 거짓 "미접수 증명" 으로 실보유 매수를 지운다. 모름이면 잔고 증분까지 맞아야 확정된다.
-    if (unconfirmed) {
-      for (const r of bookedFills(ledger, p)) {
-        if (!(r.filledQty > 0)) continue
-        s = { ordQty: null, ccldQty: s.ccldQty - r.filledQty, ccldAmt: s.ccldAmt - r.filledQty * (r.avgFillPrice > 0 ? r.avgFillPrice : NaN) }
-      }
+    // GV R6 · GY R1 — 앞 체결을 뺀 나머지가 이 주문의 몫이다. 주문수량 합계는 "모름" 으로 둔다 — 체결 없이 취소된 앞 주문은 줄이 0주라
+    //   못 빼고, 제출 시각이 없는 옛 줄은 더 뺄 수 있다. 그때 합계가 0 이 되면 거짓 "미접수 증명" 으로 실보유 매수를 지운다.
+    //   모름이면 잔고 증분까지 맞아야 확정된다.
+    for (const r of bookedFills(ledger, p)) {
+      if (!(r.filledQty > 0)) continue
+      s = { ordQty: null, ccldQty: s.ccldQty - r.filledQty, ccldAmt: s.ccldAmt - r.filledQty * (r.avgFillPrice > 0 ? r.avgFillPrice : NaN) }
     }
     // 전일 주문은 잔량이 구조적으로 소멸했다(당일 유효 · BU R5) — ⓐ 와 같은 사실이다.
     const noRemaining = !!po.noRemainingAt || date < kstYmd(po.checkedAt)
-    const settled = isSettled(po, now)
+    // GY R3 — ⓐ 를 처음 본 뒤 600초: ⓐ 는 살아 있는 잔량이 없다는 KIS 의 답이라 그 뒤 새 체결은 없다. 다만 **전량 체결된 지정가의 정상 응답**이기도 해
+    //   우리 취소의 수락(isSettled)보다 약하다 — 합계에 이 주문이 보일 때(O === Q)만 이것으로 충분하다.
+    const quiet = isSettled(po, now) || now - Date.parse(po.noRemainingAt) >= ZERO_SETTLE_MS
+    //   합계가 이 주문을 못 본 날(취소 수량이 빠지는 계좌 = 지연과 구분 불가)은 **매도만** 이것으로 닫는다 — 닫지 않으면 그 종목 손절 감시가 종일 멈춘다.
+    //   ⛔ 매수로 넓히지 마라 — 합계·잔고가 함께 늦으면 산 주식이 기록에서 사라져 감시 밖이 된다(G-BU3). 매수는 격리되고 다음 거래일에 정리된다.
+    const settled = isSettled(po, now) || (po.side === 'sell' && quiet)
     const c1 = classifyCcldSummary(s, po.qty, noRemaining)
-    const bySummary = c1.kind === 'FILLED' || c1.kind === 'CANCELED_ZERO' ? { fill: c1, by: 'ccld-summary' } : null
-    if (bySummary && !unconfirmed) return bySummary
+    // ⛔ 요약의 체결 0 을 정착 전에 받지 마라 (GY R3) — 합계에 주문만 먼저 보이고 체결이 늦으면 전량 체결을 0주로 닫는다.
+    const bySummary = c1.kind === 'FILLED' || (c1.kind === 'CANCELED_ZERO' && quiet) ? { fill: c1, by: 'ccld-summary' } : null
+    // 주문번호 주문의 전량 체결만 잔고 없이 닫는다(앞 체결을 뺀 날은 주문수량이 "모름" 이라 여기 오지 않는다). 체결 0 은 아래 잔고와 맞춰 본다.
+    if (bySummary && !unconfirmed && c1.kind === 'FILLED') return bySummary
     if (c1.kind === 'NOT_ACCEPTED' && unconfirmed) return { notAccepted: true }
     const B = Number.isInteger(po.baseQty) ? po.baseQty : null
     // 기준점이 없으면 잔고를 불러도 확정할 수 없다 — 호출하지 않는다(규칙 1 과 같은 결과 · 예산 절약).
@@ -932,7 +945,7 @@ export async function resolvePendingOrders(
       ...(confirmedBy ? { confirmedBy } : {}), // 상세 행 없이 확정된 경로(BO §4)
       // HB — 전날 단일가 주문의 정리를 '오늘 낸 주문' 으로 세지 않게 사유를 남긴다(daemon `countTodayTradeRows`). 다른 주문의 줄은 그대로다.
       ...(isOvernight(p.pendingOrder) ? { reason: p.pendingOrder.reason } : {}),
-      ...(p.pendingOrder.orderId ? {} : { submittedAt: p.pendingOrder.submittedAt }), // 주문번호 없는 확정의 식별자 — bookedFills 가 쓴다(GV R6)
+      submittedAt: p.pendingOrder.submittedAt, // 주문을 낸 시각 — bookedFills 가 날짜와 같은 주문 묶기에 쓴다(GY R2). ⛔ 실현손익·정산의 날짜는 ts 다
       dryRun, // 드라이런 체결이 실거래 집계에 섞이지 않게 하는 표식
     })
     // baseQty 동봉 — 확정 뒤 원장은 이 값에서 계산한다(GW). 원장에 없던 종목(오늘 산 종목)의 키도 이 값으로 생긴다(BO R9).
