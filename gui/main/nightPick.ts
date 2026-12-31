@@ -27,8 +27,8 @@ export function decideNightPick(cal: CalendarApi, now: Date, firedDate: string |
 }
 
 /**
- * 자식 env. 일봉 폴더는 장후 수집기와 같은 `dataDirEnv` 로 넘긴다 — 빼면 고르기만 다른 폴더를 보고 그날 매수가 0 이다
- * (`--env-file` 은 GUI 지정 폴더를 모르고, `.env` 가 BOM 으로 시작하면 첫 줄의 키도 놓친다 · 2026-12-31 mini_pc 에서 `.env` 의 폴더를 놓치는 것을 관측 · 까닭이 BOM 인지는 미확인).
+ * 자식 env. 일봉 폴더는 장후 수집기와 같은 `dataDirEnv` 로 넘긴다 — 빼면 고르기만 다른 폴더를 볼 수 있다
+ * (`--env-file` 은 GUI 지정 폴더를 모르고, `.env` 가 BOM 으로 시작하면 첫 줄의 키도 놓친다).
  */
 export function nightPickEnv(dataRoot: string): Record<string, string> {
   return { ELECTRON_RUN_AS_NODE: '1', STOCK_ROOT: dataRoot, ...dataDirEnv(dataRoot, readEnvTextOrNull(dataRoot)) }

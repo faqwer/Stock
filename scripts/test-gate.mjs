@@ -41984,7 +41984,7 @@ console.log('\n후보 HB — 종가 매수·다음 날 시가 매도 (G-HB1 ~ G-
     assert.equal(at('2026-12-29T15:06:00', '2026-12-28'), true)
     assert.equal(at('2026-12-27T15:06:00'), false)
     assert.ok(readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'index.ts'), 'utf8').includes('await registerNightPick(roots)'))
-    // 일봉 폴더 — 실제 자식이 고른 폴더까지 잰다. `--env-file` 만으로는 BOM 뒤 첫 키와 GUI 지정 폴더를 놓친다(그날 매수 0 · mini_pc 는 켜기 전에 잡았다).
+    // 일봉 폴더 — 실제 자식이 고른 폴더까지 잰다. `--env-file` 만으로는 BOM 뒤 첫 키와 GUI 지정 폴더를 놓친다.
     const root = mkdtempSync(join(tmpdir(), 'gate-hb-dir-'))
     try {
       const [envDir, picked] = ['env-src', 'picked-src'].map((d) => join(root, d))
