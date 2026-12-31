@@ -41962,10 +41962,21 @@ console.log('\n후보 HB — 종가 매수·다음 날 시가 매도 (G-HB1 ~ G-
     const put = (c, nm, close, val) => { for (let e = 0; e < 20; e++) NM.push(U, e, [[0, [c, nm, 1, 1, 1, close, 1, val, 1, null, null, 0]]]) }
     put('005930', 'a', 1000, 7e8); put('005935', 'a우', 1000, 9e9); put('000010', 'b', 899, 9e9); put('000020', 'c', 1000, 6.9e8); put('000030', '엔에이치스팩1호', 1000, 9e9)
     assert.deepEqual(NP.universe(U, 19), ['005930'])
+
+    // 일봉 폴더 — 첫 날이 늦은 폴더(최근 몇 달치만)는 오류 없이 다른 종목을 고른다 → 거부. 최근 10거래일·한 시장만 있는 날도 거부.
+    const prev = new Date(kst('2026-12-29T12:00:00'))
+    const recent = ['20261215', '20261216', '20261217', '20261218', '20261221', '20261222', '20261223', '20261224', '20261228', '20261229']
+    const full = [NM.AGE_FROM, ...recent]
+    assert.equal(NP.barsProblem({ days: full, half: [] }, prev), null)
+    assert.match(NP.barsProblem({ days: ['20260901', ...recent], half: [] }, prev), /20100601 부터 있지 않다\(첫 날 20260901\)/)
+    assert.match(NP.barsProblem({ days: [], half: [] }, prev), /첫 날 없음/)
+    assert.match(NP.barsProblem({ days: full, half: ['20261221'] }, prev), /한 시장의 일봉만/)
+    for (const d of recent) assert.equal(NP.barsProblem({ days: full.filter((x) => x !== d), half: [] }, prev), `${d} 일봉이 없다`)
+    assert.match(readFileSync(join(REPO_ROOT_PATH, 'scripts', 'night-pick.mjs'), 'utf8'), /const bad = barsProblem\(\{ days, half \}, prev\)\n\s+if \(bad\) throw new Error\(bad\)/, '고르기 전에 그 검사를 쓰지 않는다')
   })
 
-  await check('G-HB18 ★ GUI 타이머 — 거래일 15:05~15:09 하루 한 번 · 늦게 켠 날·휴장일 0 · 역할 env 를 심지 않는다', async () => {
-    const { decideNightPick } = await import('../gui/dist/main/nightPick.js')
+  await check('G-HB18 ★ GUI 타이머 — 거래일 15:05~15:09 하루 한 번 · 늦게 켠 날·휴장일 0 · 역할 env 를 심지 않는다 · 일봉 폴더는 장후 수집기와 같다(BOM 있는 .env · GUI 지정)', async () => {
+    const { decideNightPick, nightPickEnv } = await import('../gui/dist/main/nightPick.js')
     const cal = await import('../engine/calendar.mjs')
     const at = (iso, fired = null) => decideNightPick(cal, new Date(kst(iso)), fired)
     assert.deepEqual([at('2026-12-29T15:04:59'), at('2026-12-29T15:05:00'), at('2026-12-29T15:09:59'), at('2026-12-29T15:10:00')], [false, true, true, false])
@@ -41973,6 +41984,27 @@ console.log('\n후보 HB — 종가 매수·다음 날 시가 매도 (G-HB1 ~ G-
     assert.equal(at('2026-12-29T15:06:00', '2026-12-28'), true)
     assert.equal(at('2026-12-27T15:06:00'), false)
     assert.ok(readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'index.ts'), 'utf8').includes('await registerNightPick(roots)'))
+    // 일봉 폴더 — 실제 자식이 고른 폴더까지 잰다. `--env-file` 만으로는 BOM 뒤 첫 키와 GUI 지정 폴더를 놓친다(그날 매수 0 · mini_pc 는 켜기 전에 잡았다).
+    const root = mkdtempSync(join(tmpdir(), 'gate-hb-dir-'))
+    try {
+      const [envDir, picked] = ['env-src', 'picked-src'].map((d) => join(root, d))
+      for (const d of [envDir, picked]) mkdirSync(d)
+      writeFileSync(join(root, '.env'), `\uFEFFBACKTEST_DATA_DIR=${envDir}\nTRADING_MODE=paper\n`)
+      const base = { ...process.env }
+      delete base.BACKTEST_DATA_DIR
+      const childDir = () => {
+        const r = spawnSync(process.execPath, [`--env-file=${join(root, '.env')}`, '--input-type=module', '-e', `const { BT_EXT } = await import(${JSON.stringify(pathToFileURL(join(REPO_ROOT_PATH, 'scripts', 'analysis', 'bt-paths.mjs')).href)}); console.log(BT_EXT)`], { env: { ...base, ...nightPickEnv(root) }, encoding: 'utf8', timeout: 30_000 })
+        assert.equal(r.status, 0, r.stderr)
+        return r.stdout.trim()
+      }
+      assert.equal(childDir(), join(envDir, 'raw-ext'), '.env 의 일봉 폴더를 놓쳤다')
+      writeFileSync(join(root, 'backtest-settings.json'), JSON.stringify({ sourceDir: picked }))
+      assert.equal(childDir(), join(picked, 'raw-ext'), 'GUI 지정 폴더를 놓쳤다')
+      assert.deepEqual(Object.keys(nightPickEnv(root)).sort(), ['BACKTEST_DATA_DIR', 'ELECTRON_RUN_AS_NODE', 'STOCK_ROOT'], '역할 등 다른 env 를 심었다')
+      assert.match(readFileSync(join(REPO_ROOT_PATH, 'gui', 'main', 'nightPick.ts'), 'utf8'), /^\s+nightPickEnv\(roots\.data\),$/m, '고르기를 띄울 때 그 env 를 쓰지 않는다')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 }
 

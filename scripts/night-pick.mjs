@@ -29,7 +29,7 @@ import { nightPlanFile, OVERNIGHT_KEY } from '../engine/nightClose.mjs'
 import { sendText } from '../engine/notify/telegram.mjs'
 import { cachePath, REPO_ROOT, statePath } from '../engine/paths.mjs'
 import { loadSettings, loadStrategies, readJSON, resolveActiveStrategies, writeJSON } from '../engine/state.mjs'
-import { common, openBars, push, rank } from './analysis/night-model.mjs'
+import { AGE_FROM, common, openBars, push, rank } from './analysis/night-model.mjs'
 
 const SELF = fileURLToPath(import.meta.url)
 const MODEL_FILE = join(REPO_ROOT, 'scripts', 'analysis', 'night-check-model-2026.json')
@@ -73,6 +73,19 @@ export function universe(H, e) {
     if (sum / 20 >= 7e8) out.push(c)
   }
   return out.sort()
+}
+
+/**
+ * 일봉을 믿을 수 없는 까닭 또는 null. `prev` = 전 거래일(Date).
+ * ⛔ 첫 날 검사를 빼지 마라 — 최근 몇 달치만 든 폴더는 오류 없이 **다른 종목**을 고른다(상장 뒤 날짜 수·270일 지표가 달라진다).
+ */
+export function barsProblem({ days, half }, prev) {
+  const ymd = (d) => kstParts(d).isoDate.replaceAll('-', '')
+  if (days[0] !== AGE_FROM) return `일봉이 ${AGE_FROM} 부터 있지 않다(첫 날 ${days[0] ?? '없음'})`
+  if (half.length) return `한 시장의 일봉만 있는 날: ${half.slice(-3).join(' ')}`
+  const known = new Set(days)
+  for (let i = 0, d = prev; i < 10; i++, d = previousTradingDay(d)) if (!known.has(ymd(d))) return `${ymd(d)} 일봉이 없다`
+  return null
 }
 
 /** 시세 한 행 → 오늘 막대(KRX 일봉과 같은 배열). 값이 하나라도 비었거나 전일 종가가 일봉과 다르면 null — 메우지 않는다. */
@@ -188,9 +201,8 @@ async function loadBars() {
     if (r.status !== 0) say('⚠️ 일봉 받기 실패 — 있는 일봉으로 확인한다')
   }
   const { days, half, rowsOf } = openBars(BT_EXT, ymd(prev))
-  if (half.length) throw new Error(`한 시장의 일봉만 있는 날: ${half.slice(-3).join(' ')}`)
-  const known = new Set(days)
-  for (let i = 0, d = prev; i < 10; i++, d = previousTradingDay(d)) if (!known.has(ymd(d))) throw new Error(`${ymd(d)} 일봉이 없다`)
+  const bad = barsProblem({ days, half }, prev)
+  if (bad) throw new Error(bad)
   const H = new Map()
   const age = new Map()
   days.forEach((d, e) => {

@@ -2,7 +2,7 @@
  * 백테스트 원천 폴더 지정 (후보 DU §12 · 2026-11-13 사용자 요청 — 설치본은 코드 루트가 resources/ 라 리포 backtest-data/ 를 못 본다)
  *
  * 우선순위: **GUI 지정 > `.env` 의 `BACKTEST_DATA_DIR` > 기본값**(리포 backtest-data/ → 데이터 루트 cache/l-backtest/ — `bt-paths.mjs` 가 정한다).
- * 구현은 자식 env 의 `BACKTEST_DATA_DIR` 주입 1벌(`dataDirEnv`) — 탭의 러너·커버리지·KRX 받기와 **장후 수집기**가 모두 이 함수를 쓴다
+ * 구현은 자식 env 의 `BACKTEST_DATA_DIR` 주입 1벌(`dataDirEnv`) — 탭의 러너·커버리지·KRX 받기·**장후 수집기**·종가 매수 고르기(`nightPick.ts`)가 모두 이 함수를 쓴다
  * (⛔ 사본 금지 — 갈라지면 매일 수집분이 다른 폴더에 쌓인다).
  *
  * 저장 = `<데이터 루트>/backtest-settings.json`(설치 폴더 밖 · 원자적). ⛔ `.env`·`state/` 에 쓰지 않는다(스펙 §4 불변식).

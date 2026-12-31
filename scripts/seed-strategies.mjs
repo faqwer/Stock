@@ -249,8 +249,8 @@ export const STRATEGIES = {
     allowed_regimes: ['DOWNTREND'],
     active: false,
   },
-  // 후보 HB 종가에 사서 다음 날 시가에 판다(2026-12-30 사용자 판정 — 만들고 꺼 둔다). **`active: false` · 어느 매핑에도 없다** — 켜는 것은 2027년 6월
-  // 재확인 뒤 사용자 몫이다(⛔ `DEFAULT_STRATEGY_KEYS` 에 넣지 마라). 데몬이 읽는 값은 정원·비중·`allow_new_entry`·일일 손실뿐이다 — 손절 −10% 는
+  // 후보 HB 종가에 사서 다음 날 시가에 판다(2026-12-30 사용자 판정 — 꺼진 채 출하). **`active: false` · 어느 매핑에도 없다** — 켜는 것은 GUI 에서
+  // 사용자 몫이다(⛔ `DEFAULT_STRATEGY_KEYS` 에 넣지 마라). 데몬이 읽는 값은 정원·비중·`allow_new_entry`·일일 손실뿐이다 — 손절 −10% 는
   // `engine/nightClose.mjs` 가 지정가에서 만들고, 익절·트레일링은 DB CHECK·GUI 검증을 통과하는 **자리표시**다(L1 과 같은 값 · 쓰지 않는다).
   // 일일 손실 −5 는 환경 기본값과 같다 — 활성 전략 중 가장 엄격한 값이 계좌 한도가 되므로 낮 한도를 바꾸지 않으려는 것이다.
   'overnight-close': {
