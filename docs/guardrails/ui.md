@@ -16,3 +16,12 @@
 - **용어 사전은 리포 루트 `shared/glossary.json` 한 벌뿐이다 — 트리 안으로 복사하지 마라.** `aka`는 모든 항목에 필수다(선택 필드면 TS 추론이 갈라져 소비자가 컴파일되지 않는다)
 - **Vercel 환경변수를 빈 값으로 등록하면 배너가 침묵한다**(`Number('')`이 0). 배포 주소를 바꾸면 **사본 세 곳을 함께 고친다**: `gui/main/qrOnboarding.ts`의 `DEFAULT_WEB_APP_URL` · `.env`의 `WEB_APP_URL` · Edge Function 시크릿 `WEB_APP_URL`
 - **웹에서 자식이 드래그를 쓰면 `data-no-drag-scroll` 을 단다.** `useDragScroll` 은 네이티브 리스너라 React 의 `stopPropagation()` 으로 못 막는다 — 합성 이벤트는 root 에 위임돼 조상의 네이티브 리스너가 **먼저** 실행된다
+
+## 루트 `CLAUDE.md` 에서 2027-01-01 에 옮긴 조항 (문구 무변경 · 링크 경로만 수정)
+
+- **GUI 는 웹 화면의 상위집합이다 (2026-08-25 사용자 결정)** — 웹은 **밖에서 읽는 자리**, GUI 는 **데몬 조작 + 웹에 있는 화면 전부**. 웹에 새 화면을 만들면 GUI 에도 같은 화면이 있어야 한다. T-2 의 "GUI 변경 없음" 비범위 결정을 뒤집는다. 이행 완료(2026-08-25): [`docs/archive/WORK-2026-08-25-gui-web-parity.md`](../archive/WORK-2026-08-25-gui-web-parity.md)
+- **두 화면 다 고정 헤더 + 탭이다 (2026-08-25 · 후보 V)** — **새 화면은 카드가 아니라 탭으로 더한다**(`TabShell`의 `tabs` 배열). 스펙: [`docs/archive/WORK-2026-08-25-responsive-tabs.md`](../archive/WORK-2026-08-25-responsive-tabs.md)
+- **매직링크는 앱 루트로 돌아온다 — `/callback` 라우트를 만들지 마라.** 토큰이 경로가 아니라 fragment에 실린다. 등록할 Redirect URL도 `<웹앱주소>/`(끝 슬래시 포함)
+- **`shouldCreateUser: false` + 사용자 Supabase의 Sign Ups 비활성화는 안전장치다 — 빼지 마라.** 기본값이면 QR을 본 제3자가 자기 이메일로 가입해 포지션·주문·손절선을 전부 연다. **프로젝트 설정 차단이 본체**이고 클라이언트 플래그는 우리 화면만 막는다
+- **`gui/main` 은 KIS 에 직접 닿지 않는다 — `test-gate` 가 지킨다 (2026-08-26 · 후보 P 종결).** limiter 가 모듈 in-memory 라 데몬과 **공유가 불가능**하고, 별도 limiter 는 예산(0.8건/초)을 넘겨 `EGW00201` → `daemon.mjs` 의 `if (!q) continue` 로 **그 tick 의 손절 판정을 조용히 유실시킨다.** GUI 상세의 현재가는 데몬 → 미러 → Supabase 경로다(**`snapshot.json` 기준값이라고 다시 적지 마라** · 2026-08-25 S4). ⚠️ **보유 종목 현재가는 약 60초 주기다 (후보 `BR` · `50a69c3`)** — `maybeHoldingPass` 가 가격만 바뀐 경우를 `PRICE_SAVE_SEC`(60초)에 1회 이하로 기존 `savePositions`(파일+미러)에 남긴다 · 15:35~15:40 종가 패스 1회(관측값) · 장후 재배치 종가 = `engine/summary.mjs::closeOf`(오늘 D봉 · 수집 15:35~16:00 · 밖이면 관측값+경고 · BR-2). 관심 종목은 `markWatchPrice` 로 올라간다. 근거: [`docs/archive/WORK-2026-08-26-p-gui-quote-ipc.md`](../archive/WORK-2026-08-26-p-gui-quote-ipc.md) · [`BR` 스펙](../archive/WORK-2026-10-08-BR-holding-price-mirror.md)
+- **`.gitignore`의 `frontend/public/state/` 예외를 되살리지 마라** · **`docs/legacy-frontend-assets/` 백업을 다시 만들지 마라**(3테마 원문은 두 `index.css`가 소유한다)
