@@ -81,10 +81,10 @@ delete from public.positions where dry_run and rationale like '[화면 확인용
 
 **직전 2건만 둔다.** 그 앞은 `git log` 와 [`archive/`](archive/) 가 소유한다.
 
+### `CLAUDE.md` 줄이기 — 문서만 · 커밋 (2027-01-01 · `8188455` · [기록](archive/WORK-2027-01-01-claude-md-slim.md))
+
+매 세션 읽는 양을 20,980자 → 9,451자로 줄였다. 영역별 조항 26개는 `docs/guardrails/` 로 원문 그대로 옮겼고 운영 규칙 10개는 `CLAUDE.md` 에 그대로 있다. 줄이기 전 본문은 `git show a5fb057:CLAUDE.md`.
+
 ### `GY`·`GX`·`HB` 앞 체결 섞임 · 남은 잠금 번호 · 종가 매수 — 구현·리뷰·커밋·mini_pc 배포 (2026-12-31 · `36cfd00`·`88e91cd`·`5518426`·`ada3407` · [GY](WORK-2026-12-30-gy-fill-mix-spec.md) · [GX](WORK-2026-12-30-gx-stale-daemon-pid-spec.md) · [HB](WORK-2026-12-30-hb-overnight-engine-merge-spec.md))
 
 `GY` — 주문번호가 있어도 이 주문의 체결일 때만 확정한다. `GX` — 남은 `daemon.pid` 의 번호를 다른 프로그램이 쓰면 시작 시각으로 가려 데몬이 뜬다. `HB` — 종가에 사서 다음 날 시가에 파는 전략(`overnight-close`)을 mini_pc 실계좌에서 2종목·한 종목 10% 로 **켰다**(사용자가 GUI 에서). ⏳ 2027-01-04 = 10시 개장(`GN`)·새 코드 첫 가동 · 01-05 부터 종가 매수 첫 5밤 · 첫 매도 체결일에 수량·체결가 대조. 새 매수만 멈추려면 전략의 활성을 끄거나 `state/NIGHT_STOP` 을 만든다.
-
-### `GV`·`GW` 주문 접수 불명 · 포지션 저장 실패 · 재기동 뒤 매도 수량 원장 — 구현·리뷰·커밋 (2026-12-25 · `1d84abd` · [GV 스펙](WORK-2026-12-24-gv-order-unknown-result-spec.md) · [GW 스펙](WORK-2026-12-24-gw-held-qty-restart-spec.md))
-
-전체 코드 점검(2026-12-24)에서 나온 주문·손절 경로 결함 묶음이다(⛔ 떼어 배포하지 않는다). `GV` — 거부 근거가 없는 주문 응답은 실패가 아니라 **접수 불명**(`pendingOrder.status='unconfirmed'`)이고 체결 조회로 확정한다(재전송 0) · 포지션 저장이 실패하면 메모리로 감시를 잇는다. `GW` — 확정 뒤 매도 수량 원장 = **주문 전 보유 ± 체결**(재기동 뒤 남은 수량의 손절이 "보유 0" 으로 막히던 결함). `G-GV1~9`·`G-GW1~3` · test-gate 1211. ⏳ 첫 주문일·첫 매도 체결일 실물 확인 → 아카이브. 배포 전 코드에서 실제로 났는지는 미확인(mini_pc 로그 확인 = GW 스펙 §5-0). 이어지는 후보 `GX`·`GY` 는 백로그 🗓 `3-05`·`3-06`.

@@ -1,6 +1,6 @@
 # CLAUDE.md 줄이기 (2027-01-01)
 
-> 상태: ✅ **적용 2027-01-01(사용자 *"적용하기"*) · 커밋 전** — 26개 조항을 `docs/guardrails/` 로 옮기고 `CLAUDE.md` 를 바꿨다. 원문 대조 26/26 · 링크 깨짐 0(옛 이동 때 깨진 `strategies.md` 링크 4개도 함께 고쳤다).
+> 상태: ✅ **적용 2027-01-01(사용자 *"적용하기"*) · 커밋 `8188455`** — 26개 조항을 `docs/guardrails/` 로 옮기고 `CLAUDE.md` 를 바꿨다. 원문 대조 26/26 · 링크 깨짐 0(옛 이동 때 깨진 `strategies.md` 링크 4개도 함께 고쳤다).
 > 줄이기 전 본문은 `git show a5fb057:CLAUDE.md` 로 본다.
 
 ## 왜
@@ -14,7 +14,7 @@
 | **원문 그대로 둔다** | 운영 규칙 10개(4 의 참조 번호만 수정) · 제0원칙의 승인 대상 4개 |
 | **짧게 고쳐 둔다** | 지금 상태 · 워크플로우 A~D · 에이전트 · 토큰 예산 · 문서 지도 · 실행할 때 밟는 함정 |
 | **원문 그대로 옮긴다** | 아래 부록의 26개 → `docs/guardrails/`. 어느 작업에서나 지켜야 하는 것은 루트에 한 줄을 남긴다 |
-| **뺀다** | 결정 경위·날짜·커밋 해시 · 실패 사례의 서술(2026-08-26 전제 확인 2건 · 스펙 17건 적체 · 406턴 실측) · 전략 엔진 5단계 종결 문장 · 재발 방지 색인의 후보 ID 나열 · 08:00~09:03 세부([`OVERVIEW.md`](OVERVIEW.md) §2 와 `morning.md` 가 갖고 있다) |
+| **뺀다** | 결정 경위·날짜·커밋 해시 · 실패 사례의 서술(2026-08-26 전제 확인 2건 · 스펙 17건 적체 · 406턴 실측) · 전략 엔진 5단계 종결 문장 · 재발 방지 색인의 후보 ID 나열 · 08:00~09:03 세부([`OVERVIEW.md`](../OVERVIEW.md) §2 와 `morning.md` 가 갖고 있다) |
 
 ## 함께 바로잡는 것
 
@@ -41,7 +41,7 @@
 ### → `docs/guardrails/morning.md` (2개)
 
 - **인간 관문 — 열린 범위 (2026-10-14 `AI` 종결로 확정).** **데몬 자동 START 는 열렸다**(GUI 가 떠 있으면 **08:55** · `checkStartBlocked` 게이트 통과 필수 · 성공/실패 텔레그램). 08:55~09:00 은 `PRE_AUCTION` 이라 부팅만 끝나고(`daemon.mjs::maybeHoldingPass` 는 `REGULAR`·`POST_AUCTION` 에서만 돈다) 정규장 첫 분부터 손절 감시가 선다(`BG-3`). ⛔ **09:00 이후로 미루지 마라**(정규장 무감시). **브리핑 자동 트리거도 열렸다**(`AUTO_TRIGGER_ENABLED=true` · `T6` · 2026-09-22 · `0a54ca6`) — ⛔ **끄는 것도 별도 커밋이다.** **장후 정산도 자동이다**(`Y-5` · 15:50~22:00). **달력 오판이 실측으로 확인된 날도 같은 문으로 연다**(`AW` · `armAutoStartToday`). **늦게 켠 날은 소급하지 않는다**(브리핑은 정각 발화만 · 자동 START 상한 09:20 · 넘기면 수동 버튼 — 결함이 아니라 운영 방식이다). **웹 START 는 그대로 불가**(RLS 로 DB 강제) · `live` 도 같은 자동화로 돈다(L0 · 모드 원천은 `.env` 1곳 · 2026-12-22) — **모드 전환은 GUI 설정의 전환 버튼**(`GO-2` · 양방향 · 전제 P1~P7 · 실전 전환은 3초 길게 누르기 · 복구용으로 `.env` 직접 편집도 유효). ⚠️ 버튼이 있는 것은 `live` 승인이 아니다.
-- **장전 브리핑 LLM 트랙은 배제다 (2026-10-20 사용자 판정 · 2026-08-13 보류에서 확정) — 정례 재개 없음.** 배제된 것은 **에이전트 4종의 정례 호출·LLM 계획 경로**이고, 4종은 **비상용 수동 호출 전용**으로 남는다(각 프롬프트 머리에 *"정례 경로 아님 · 현행 코드와 어긋나면 코드가 이긴다"* 경고 · 산출물은 `apply-plan` 게이트를 지난다). 재개 선결이던 `Y-6` 은 마지막 게이트 방어로 닫았고(`apply-plan` 이 `forcedRebalance` 를 스냅샷과 대조 · `G-Y6`) `Z-6`·`AF` 는 대상 소멸(AF 는 필드명만 `tradeValueRaw`). ⛔ `M`(뉴스 점검 · 빼기 전용)은 이 트랙이 아니다. ⚠️ **룰 파이프라인(`premarket.mjs`)은 보류 대상이 아니다** — 매 거래일 자동으로 돌고 `state/regime.json` 도 매일 갱신된다("국면 파일이 2026-08-25 에 멈췄다" 는 `AG` 이전의 옛 서술이다). 상세: [룰화](docs/archive/WORK-2026-08-06-rule-based-premarket.md) · [2단계 트리거](docs/archive/WORK-2026-08-12-premarket-two-stage-trigger.md)
+- **장전 브리핑 LLM 트랙은 배제다 (2026-10-20 사용자 판정 · 2026-08-13 보류에서 확정) — 정례 재개 없음.** 배제된 것은 **에이전트 4종의 정례 호출·LLM 계획 경로**이고, 4종은 **비상용 수동 호출 전용**으로 남는다(각 프롬프트 머리에 *"정례 경로 아님 · 현행 코드와 어긋나면 코드가 이긴다"* 경고 · 산출물은 `apply-plan` 게이트를 지난다). 재개 선결이던 `Y-6` 은 마지막 게이트 방어로 닫았고(`apply-plan` 이 `forcedRebalance` 를 스냅샷과 대조 · `G-Y6`) `Z-6`·`AF` 는 대상 소멸(AF 는 필드명만 `tradeValueRaw`). ⛔ `M`(뉴스 점검 · 빼기 전용)은 이 트랙이 아니다. ⚠️ **룰 파이프라인(`premarket.mjs`)은 보류 대상이 아니다** — 매 거래일 자동으로 돌고 `state/regime.json` 도 매일 갱신된다("국면 파일이 2026-08-25 에 멈췄다" 는 `AG` 이전의 옛 서술이다). 상세: [룰화](../archive/WORK-2026-08-06-rule-based-premarket.md) · [2단계 트리거](../archive/WORK-2026-08-12-premarket-two-stage-trigger.md)
 
 ### → `docs/guardrails/mirror-sync.md` (5개)
 
@@ -57,7 +57,7 @@
 
 ### → `docs/guardrails/risk-orders.md` (2개)
 
-- **tick 은 유계다 — 무한 hang 이 아니라 `합계 예산`이 문제였다 (2026-08-26).** 아웃바운드 fetch 에는 타임아웃이 있다(⚠️ *"13곳 전부"* 라던 옛 집계는 틀렸다 — `BH` 가 1단계 경로에서 누락 5곳을 더 메웠다). 대신 `maybeHoldingPass` 가 관심 루프 안에서 후보마다 발동하는 **곱 효과**로 전면 지연 시 tick 이 ~370초까지 갔다(감시 임계 180·300초 초과 → 오경보). **관심 루프에만 예산을 건다**(`TICK_BUDGET_MS` 기본 120초 · 30~600초 clamp) — **보유 감시·체결 조회·일일손실 청산은 예산 대상이 아니다**(자르면 손절을 잃는다). 잘린 지점은 라운드로빈 커서가 기억하고, `lastWatchTick` 은 **완주했을 때만** 찍는다. **`process.exit` 형 워치독을 만들지 마라** — 데몬이 죽으면 감시가 0 이고 재기동 경로가 없다. 근거: [`docs/archive/WORK-2026-08-26-tick-budget.md`](docs/archive/WORK-2026-08-26-tick-budget.md)
+- **tick 은 유계다 — 무한 hang 이 아니라 `합계 예산`이 문제였다 (2026-08-26).** 아웃바운드 fetch 에는 타임아웃이 있다(⚠️ *"13곳 전부"* 라던 옛 집계는 틀렸다 — `BH` 가 1단계 경로에서 누락 5곳을 더 메웠다). 대신 `maybeHoldingPass` 가 관심 루프 안에서 후보마다 발동하는 **곱 효과**로 전면 지연 시 tick 이 ~370초까지 갔다(감시 임계 180·300초 초과 → 오경보). **관심 루프에만 예산을 건다**(`TICK_BUDGET_MS` 기본 120초 · 30~600초 clamp) — **보유 감시·체결 조회·일일손실 청산은 예산 대상이 아니다**(자르면 손절을 잃는다). 잘린 지점은 라운드로빈 커서가 기억하고, `lastWatchTick` 은 **완주했을 때만** 찍는다. **`process.exit` 형 워치독을 만들지 마라** — 데몬이 죽으면 감시가 0 이고 재기동 경로가 없다. 근거: [`docs/archive/WORK-2026-08-26-tick-budget.md`](../archive/WORK-2026-08-26-tick-budget.md)
 - **설정값을 "안전하게 고치면" 위험 축에서는 완화가 된다.** 손상된 설정(`exposure_pct: 50.5`·`max_positions: "150"`)을 기본값으로 되돌리면 **기본값이 대개 가장 느슨한 값**이라 상한이 풀린다(`exposure_pct` 기본 100 = 무제한). **부재는 승계하되 손상은 고치지 말고 마지막 게이트가 거부하게 둔다** — 잘못된 설정으로 매매하는 것보다 그날 안 하는 게 낫다(운영규칙 1과 같은 결). 단, 그러려면 **중간의 조용한 변환을 전부 없애야 한다** — `Number(v) || 0` 하나가 문자열 `"150"` 을 세탁하면 뒤의 검증이 통째로 무의미해진다. 스펙 ④ 에서 이 조항이 세 회차에 걸쳐 두 번 뒤집혔다
 
 ### → `docs/guardrails/strategies.md` (2개)
@@ -81,9 +81,9 @@
 
 ### → `docs/guardrails/ui.md` (6개)
 
-- **GUI 는 웹 화면의 상위집합이다 (2026-08-25 사용자 결정)** — 웹은 **밖에서 읽는 자리**, GUI 는 **데몬 조작 + 웹에 있는 화면 전부**. 웹에 새 화면을 만들면 GUI 에도 같은 화면이 있어야 한다. T-2 의 "GUI 변경 없음" 비범위 결정을 뒤집는다. 이행 완료(2026-08-25): [`docs/archive/WORK-2026-08-25-gui-web-parity.md`](docs/archive/WORK-2026-08-25-gui-web-parity.md)
-- **두 화면 다 고정 헤더 + 탭이다 (2026-08-25 · 후보 V)** — **새 화면은 카드가 아니라 탭으로 더한다**(`TabShell`의 `tabs` 배열). 스펙: [`docs/archive/WORK-2026-08-25-responsive-tabs.md`](docs/archive/WORK-2026-08-25-responsive-tabs.md)
+- **GUI 는 웹 화면의 상위집합이다 (2026-08-25 사용자 결정)** — 웹은 **밖에서 읽는 자리**, GUI 는 **데몬 조작 + 웹에 있는 화면 전부**. 웹에 새 화면을 만들면 GUI 에도 같은 화면이 있어야 한다. T-2 의 "GUI 변경 없음" 비범위 결정을 뒤집는다. 이행 완료(2026-08-25): [`docs/archive/WORK-2026-08-25-gui-web-parity.md`](../archive/WORK-2026-08-25-gui-web-parity.md)
+- **두 화면 다 고정 헤더 + 탭이다 (2026-08-25 · 후보 V)** — **새 화면은 카드가 아니라 탭으로 더한다**(`TabShell`의 `tabs` 배열). 스펙: [`docs/archive/WORK-2026-08-25-responsive-tabs.md`](../archive/WORK-2026-08-25-responsive-tabs.md)
 - **매직링크는 앱 루트로 돌아온다 — `/callback` 라우트를 만들지 마라.** 토큰이 경로가 아니라 fragment에 실린다. 등록할 Redirect URL도 `<웹앱주소>/`(끝 슬래시 포함)
 - **`shouldCreateUser: false` + 사용자 Supabase의 Sign Ups 비활성화는 안전장치다 — 빼지 마라.** 기본값이면 QR을 본 제3자가 자기 이메일로 가입해 포지션·주문·손절선을 전부 연다. **프로젝트 설정 차단이 본체**이고 클라이언트 플래그는 우리 화면만 막는다
-- **`gui/main` 은 KIS 에 직접 닿지 않는다 — `test-gate` 가 지킨다 (2026-08-26 · 후보 P 종결).** limiter 가 모듈 in-memory 라 데몬과 **공유가 불가능**하고, 별도 limiter 는 예산(0.8건/초)을 넘겨 `EGW00201` → `daemon.mjs` 의 `if (!q) continue` 로 **그 tick 의 손절 판정을 조용히 유실시킨다.** GUI 상세의 현재가는 데몬 → 미러 → Supabase 경로다(**`snapshot.json` 기준값이라고 다시 적지 마라** · 2026-08-25 S4). ⚠️ **보유 종목 현재가는 약 60초 주기다 (후보 `BR` · `50a69c3`)** — `maybeHoldingPass` 가 가격만 바뀐 경우를 `PRICE_SAVE_SEC`(60초)에 1회 이하로 기존 `savePositions`(파일+미러)에 남긴다 · 15:35~15:40 종가 패스 1회(관측값) · 장후 재배치 종가 = `engine/summary.mjs::closeOf`(오늘 D봉 · 수집 15:35~16:00 · 밖이면 관측값+경고 · BR-2). 관심 종목은 `markWatchPrice` 로 올라간다. 근거: [`docs/archive/WORK-2026-08-26-p-gui-quote-ipc.md`](docs/archive/WORK-2026-08-26-p-gui-quote-ipc.md) · [`BR` 스펙](docs/archive/WORK-2026-10-08-BR-holding-price-mirror.md)
+- **`gui/main` 은 KIS 에 직접 닿지 않는다 — `test-gate` 가 지킨다 (2026-08-26 · 후보 P 종결).** limiter 가 모듈 in-memory 라 데몬과 **공유가 불가능**하고, 별도 limiter 는 예산(0.8건/초)을 넘겨 `EGW00201` → `daemon.mjs` 의 `if (!q) continue` 로 **그 tick 의 손절 판정을 조용히 유실시킨다.** GUI 상세의 현재가는 데몬 → 미러 → Supabase 경로다(**`snapshot.json` 기준값이라고 다시 적지 마라** · 2026-08-25 S4). ⚠️ **보유 종목 현재가는 약 60초 주기다 (후보 `BR` · `50a69c3`)** — `maybeHoldingPass` 가 가격만 바뀐 경우를 `PRICE_SAVE_SEC`(60초)에 1회 이하로 기존 `savePositions`(파일+미러)에 남긴다 · 15:35~15:40 종가 패스 1회(관측값) · 장후 재배치 종가 = `engine/summary.mjs::closeOf`(오늘 D봉 · 수집 15:35~16:00 · 밖이면 관측값+경고 · BR-2). 관심 종목은 `markWatchPrice` 로 올라간다. 근거: [`docs/archive/WORK-2026-08-26-p-gui-quote-ipc.md`](../archive/WORK-2026-08-26-p-gui-quote-ipc.md) · [`BR` 스펙](../archive/WORK-2026-10-08-BR-holding-price-mirror.md)
 - **`.gitignore`의 `frontend/public/state/` 예외를 되살리지 마라** · **`docs/legacy-frontend-assets/` 백업을 다시 만들지 마라**(3테마 원문은 두 `index.css`가 소유한다)
